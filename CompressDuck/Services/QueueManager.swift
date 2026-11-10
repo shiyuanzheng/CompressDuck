@@ -342,10 +342,9 @@ final class QueueManager {
                         }
                     }
                 }
-                let out = finalOut
-                record.outputBytes = out.bytes
-                jobs[index].outputURL = out.url
-                jobs[index].outputBytes = out.bytes
+                record.outputBytes = finalOut.bytes
+                jobs[index].outputURL = finalOut.url
+                jobs[index].outputBytes = finalOut.bytes
                 await autoSaveIfEnabled(index: index)
             } else {
                 jobs[index].phase = .compressing
@@ -671,8 +670,8 @@ final class QueueManager {
                     return
                 }
                 record.outputBytes = out.bytes
-                jobs[index].outputURL = out.url
-                jobs[index].outputBytes = out.bytes
+                jobs[index].outputURL = finalOut.url
+                jobs[index].outputBytes = finalOut.bytes
                 await autoSaveIfEnabled(index: index)
             } else {
                 jobs[index].phase = .compressing

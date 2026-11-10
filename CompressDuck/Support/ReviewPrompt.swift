@@ -10,10 +10,11 @@ enum ReviewPrompt {
         guard freed > 1_000_000_000, !alreadyAsked else { return }
         UserDefaults.standard.set(true, forKey: "duck.review.asked")
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            SKStoreReviewController.requestReview(in: UIApplication.shared.connectedScenes
+            let scene = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first { $0.isKeyWindow } ?? UIWindow())
+                .first
+            guard let windowScene = scene else { return }
+            SKStoreReviewController.requestReview(in: windowScene)
         }
     }
 }

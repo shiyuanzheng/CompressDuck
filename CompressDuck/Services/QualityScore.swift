@@ -1,5 +1,7 @@
 import Foundation
 import CoreGraphics
+import ImageIO
+import UIKit
 
 /// 画质评分（简化版）：原图与压缩件各缩到 64x64 灰度，计算归一化像素差的 PSNR。
 /// PSNR > 42dB ≈ 视觉无损 → 95+ 分；28dB ≈ 明显可见 → 70 分左右。
