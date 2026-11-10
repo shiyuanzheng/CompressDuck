@@ -4,8 +4,8 @@ import Photos
 
 /// 快捷指令：把最近的视频批量加入压缩队列
 struct CompressRecentVideosIntent: AppIntent {
-    static var title: LocalizedStringResource = "压缩最近的视频"
-    static var description = IntentDescription("把最近的 N 个视频加入压缩鸭的队列，使用当前默认设置")
+    nonisolated static var title: LocalizedStringResource = "压缩最近的视频"
+    nonisolated static var description: IntentDescription = IntentDescription("把最近的 N 个视频加入压缩鸭的队列，使用当前默认设置")
 
     @Parameter(title: "数量", default: 10)
     var count: Int

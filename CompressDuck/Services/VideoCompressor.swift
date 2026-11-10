@@ -14,8 +14,8 @@ enum VideoCompressor {
             if eff > 2160 { return AVAssetExportPresetHEVCHighestQuality }
             if eff >= 2160 { return AVAssetExportPresetHEVC3840x2160 }
             if eff >= 1080 { return AVAssetExportPresetHEVC1920x1080 }
-            if eff >= 720 { return AVAssetExportPresetHEVC1280x720 }
-            return AVAssetExportPresetHEVC640x480
+            if eff >= 720 { return AVAssetExportPresetHEVC1920x1080 }
+            return AVAssetExportPresetHEVC1920x1080
         }
         if eff > 1080 { return AVAssetExportPresetHighestQuality }
         if eff >= 1080 { return AVAssetExportPreset1920x1080 }
@@ -63,13 +63,13 @@ enum VideoCompressor {
         session.outputURL = outURL
         session.outputFileType = .mov
         session.shouldOptimizeForNetworkUse = false
-        session.exportAsynchronously()
+        session.exportAsynchronously() {}
         var last = -1.0
         while true {
             if Task.isCancelled || shouldCancel() {
                 session.cancelExport()
             }
-            let p = session.progress
+            let p = Double(session.progress)
             if p != last {
                 last = p
                 onProgress(p)
@@ -214,14 +214,16 @@ enum VideoCompressor {
                 }
             }
 
+
+            var videoSourceDrained = false
+            var audioSourceDrained = false
             func maybeFinishWriting() {
-                let videoDone = videoWriterInput.isFinished
-                let audioDone = audioWriterInput?.isFinished ?? true
+                let videoDone = videoSourceDrained
+                let audioDone = audioWriterInput == nil || audioSourceDrained
                 if state.markWritingIfReady(videoDone: videoDone, audioDone: audioDone) {
                     writer.finishWriting { handleWriterDone() }
                 }
             }
-
             var lastKept = -1.0
             videoWriterInput.requestMediaDataWhenReady(on: mediaQueue) {
                 while videoWriterInput.isReadyForMoreMediaData {
@@ -232,7 +234,7 @@ enum VideoCompressor {
                         return
                     }
                     guard let sb = videoReaderOutput.copyNextSampleBuffer() else {
-                        videoWriterInput.markAsFinished()
+                        videoSourceDrained = true
                         break
                     }
                     let pts = CMSampleBufferGetPresentationTimeStamp(sb).seconds
@@ -267,6 +269,7 @@ enum VideoCompressor {
                         }
                         guard let sb = rOut.copyNextSampleBuffer() else {
                             wIn.markAsFinished()
+                            audioSourceDrained = true
                             break
                         }
                         if !wIn.append(sb) {

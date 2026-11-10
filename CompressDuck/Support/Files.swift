@@ -1,10 +1,11 @@
 import Foundation
+import AVFoundation
 
 extension FileManager {
     /// 本 App 专用的临时目录（源文件拷贝与压缩输出都放在这里）
     static var duckTemp: URL {
         URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appending(path: "CompressDuck", isDirectory: true)
+            .appending(path: "CompressDuck")
     }
 
     func fileSize(at url: URL) -> Int64 {
