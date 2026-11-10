@@ -492,13 +492,7 @@ final class QueueManager {
     }
 
     deinit {
-        let center = NotificationCenter.default
-        let observer = progressObserver
-        Task { @MainActor in
-            if let observer {
-                center.removeObserver(observer)
-            }
-        }
+        // QueueManager 生命周期与 App 一致，观察者随进程销毁；不跨隔离域取属性
     }
 
     // MARK: 文件来源任务（"文件"App 导入）
