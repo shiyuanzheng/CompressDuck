@@ -32,6 +32,10 @@ struct HomeView: View {
         records.filter { r in r.status == .pending }
     }
 
+    private var activeTaskPending: [CompressionRecord] {
+        records.filter { r in r.status == .pending || r.status == .running }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -43,6 +47,8 @@ struct HomeView: View {
                         activeBanner.padding(.top, 18)
                     } else if !pendingRecords.isEmpty {
                         resumeCard.padding(.top, 18)
+                    } else if !activeTaskPending.isEmpty {
+                        activeTaskCard.padding(.top, 18)
                     }
                     recentSection.padding(.top, 28)
                 }
@@ -228,6 +234,43 @@ struct HomeView: View {
         }
     }
 
+
+    // MARK: 首页任务入口（问题11：任务未完成时首页可重新进入队列页）
+
+    private var pendingRecords: [CompressionRecord] {
+        records.filter { r in r.status == .pending || r.status == .running }
+    }
+
+    private var activeTaskCard: some View {
+        Group {
+            if !pendingRecords.isEmpty {
+                Button {
+                    showQueue = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(Duck.yellowDeep)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("压缩任务进行中")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Duck.ink)
+                            Text("\(pendingRecords.count) 项待完成，点按查看进度")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Duck.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Duck.muted)
+                    }
+                    .padding(14)
+                    .duckCard()
+                }
+                .buttonStyle(SquishButtonStyle())
+            }
+        }
+    }
     private func startCompression(picked: [PickedItem]) {
         guard !picked.isEmpty else { return }
         let defaults = UserDefaults.standard

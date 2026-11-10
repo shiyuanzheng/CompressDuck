@@ -75,6 +75,7 @@ struct LibraryPickerView: View {
 
     var body: some View {
         NavigationStack { rootContent }
+            .navigationTitle("选择素材")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .task { await prepare() }
@@ -239,7 +240,7 @@ struct LibraryPickerView: View {
     /// 网格：满贴、无边距（3 列）；扫描未完成时已扫到的照样显示
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
                 ForEach(displayAssets, id: \.localIdentifier) { asset in
                     AssetCell(
                         asset: asset,
@@ -374,7 +375,7 @@ struct LibraryPickerView: View {
 
     private var bottomSummary: String {
         if allPicked.isEmpty {
-            return sizeScanDone ? "未选择素材" : "正在扫描文件大小…"
+            return sizeScanDone ? "已扫描 \(assets.count) 项，点选要压缩的素材" : "正在扫描文件大小…"
         }
         return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }

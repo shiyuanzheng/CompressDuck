@@ -89,13 +89,13 @@ final class QueueManager {
 
     var batchSummary: BatchSummary? {
         guard !jobs.isEmpty else { return nil }
-        let done = jobs.filter { -e.isTerminal }
+        let done = jobs.filter { job in job.isTerminal }
         let target = done.isEmpty ? jobs : done
         return BatchSummary(
             count: target.count,
-            videos: target.filter { -e.record.kind == .video }.count,
-            photos: target.filter { -e.record.kind == .photo }.count,
-            fromFiles: target.filter { -e.record.sourceFilePath != nil }.count
+            videos: target.filter { job in job.record.kind == .video }.count,
+            photos: target.filter { job in job.record.kind == .photo }.count,
+            fromFiles: target.filter { job in job.record.sourceFilePath != nil }.count
         )
     }
 
