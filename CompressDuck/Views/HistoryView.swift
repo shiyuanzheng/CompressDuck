@@ -157,4 +157,118 @@ struct HistoryView: View {
             retryError = error.localizedDescription
         }
     }
+
+    private var avgText: String {
+        guard totalInput > 0 else { return "0%" }
+        let ratio = Double(totalFreed) / Double(totalInput)
+        return Fmt.percent(ratio)
+    }
+
+    private var weekly: [(label: String, gb: Double)] {
+        let cal = Calendar.current
+        var buckets: [Date: Int64] = [:]
+        for r in doneRecords {
+            let weekStart = cal.dateInterval(of: .weekOfYear, for: r.createdAt)?.start ?? r.createdAt
+            buckets[weekStart, default: 0] += r.savedBytes
+        }
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return buckets.keys.sorted().suffix(8).map { day in
+            (label: f.string(from: day), gb: Double(buckets[day] ?? 0) / 1_000_000_000.0)
+        }
+    }
+
+    private var groups: [(key: String, items: [CompressionRecord])] {
+        let cal = Calendar.current
+        let byDay = Dictionary(grouping: records) { r in
+            cal.startOfDay(for: r.createdAt)
+        }
+        let days = byDay.keys.sorted { a, b in a > b }
+        return days.map { day in
+            let items = (byDay[day] ?? []).sorted { a, b in a.createdAt > b.createdAt }
+            return (key: dayTitle(day), items: items)
+        }
+    }
+
+    private func dayTitle(_ d: Date) -> String {
+        if Calendar.current.isDateInToday(d) { return "今天" }
+        if Calendar.current.isDateInYesterday(d) { return "昨天" }
+        let f = DateFormatter()
+        f.dateFormat = "M月d日"
+        return f.string(from: d)
+    }
+}
+
+/// 历史记录行（首页与历史页共用）
+struct RecordRow: View {
+    let record: CompressionRecord
+    var showsBackground: Bool = true
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.accentColor.opacity(0.18))
+                Image(systemName: record.kind == .video ? "video.fill" : "photo.on.rectangle")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(record.filename)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                statusText
+            }
+            Spacer()
+            badge
+        }
+        .padding(showsBackground ? 10 : 0)
+        .background(
+            Group {
+                if showsBackground {
+                    RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemGroupedBackground))
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var statusText: some View {
+        switch record.status {
+        case .done:
+            Text("\(Fmt.bytes(record.inputBytes)) → \(Fmt.bytes(record.outputBytes))")
+            if let q = record.qualityScore {
+                Text(" · 画质 \(q) 分").font(.caption).foregroundStyle(.secondary)
+            }
+        case .skipped:
+            Text("已是最优，未改动")
+        case .failed:
+            Text(record.errorText ?? "失败")
+                .foregroundStyle(Duck.red)
+        case .pending:
+            Text("待处理")
+        case .running:
+            Text("处理中")
+        }
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        switch record.status {
+        case .done:
+            if let p = record.savingsPercent {
+                TagBadge("省 \(Fmt.percent(p))", Duck.green)
+            } else {
+                TagBadge("完成", .secondary)
+            }
+        case .skipped:
+            TagBadge("已最优", Duck.muted)
+        case .failed:
+            TagBadge("失败", Duck.red)
+        case .pending:
+            TagBadge("待处理", Duck.orange)
+        case .running:
+            TagBadge("处理中", Duck.orange)
+        }
+    }
 }
