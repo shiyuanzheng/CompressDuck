@@ -9,13 +9,20 @@ struct LibraryPickerView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum SortOrder: String, CaseIterable, Identifiable {
-        case timeDesc
+        case timeDesc        // 默认：最新在前
+        case timeAsc
         case sizeDesc
+        case sizeAsc
         var id: String { rawValue }
         var title: String {
-            if self == .sizeDesc { return "文件大小" }
-            return "时间"
+            switch self {
+            case .timeDesc: return "时间从新到旧"
+            case .timeAsc: return "时间从旧到新"
+            case .sizeDesc: return "大小从大到小"
+            case .sizeAsc: return "大小从小到大"
+            }
         }
+        static var defaultOrder: SortOrder { .timeDesc }
     }
 
     private struct SizeOption: Identifiable {
@@ -26,7 +33,7 @@ struct LibraryPickerView: View {
 
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var filter: MediaKind?
-    @State private var sort: SortOrder = .sizeDesc
+    @State private var sort: SortOrder = SortOrder.defaultOrder
     @State private var sizeFilterBytes: Int64 = 0
     @State private var assets: [PHAsset] = []
     @State private var sizes: [String: Int64] = [:]
@@ -40,6 +47,7 @@ struct LibraryPickerView: View {
     @State private var showSortMenu = false
     @State private var previewItem: PickedItem?
     @State private var previewItemSet = false
+    @State private var selectLimitReached = false
     @State private var shareSelected = false
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
@@ -58,7 +66,7 @@ struct LibraryPickerView: View {
             return PickedItem(
                 id: id,
                 kind: asset.mediaType == .video ? .video : .photo,
-                size: sizes[id] ?? 0,
+                size: sizes[id] ?? MediaLibrary.estimateAssetSize(asset),
                 filename: name,
                 asset: asset,
                 fileURL: nil,
@@ -101,8 +109,14 @@ struct LibraryPickerView: View {
             }, message: {
                 Text(importError ?? "")
             })
+            .alert("最多同时选择 500 项", isPresented: $selectLimitReached) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("已选中前 500 项。想清理更多，请先用大小筛选缩小范围，再分批处理。")
+            }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items, options in
+                    showSetup = false
                     onStart(items, options)
                 }
             }
@@ -163,10 +177,33 @@ struct LibraryPickerView: View {
     /// 顶栏：类型胶囊 + 排序菜单 + 大小筛选菜单 + 文件导入（玻璃质感大按钮）
     private var glassHeader: some View {
         HStack(spacing: 12) {
-            Button {
-                withAnimation(.snappy(duration: 0.25)) {
-                    filter = nil
-                    sizeFilterBytes = 0
+            Menu {
+                Button {
+                    switchKind(nil)
+                } label: {
+                    if filter == nil {
+                        Label("全部", systemImage: "checkmark")
+                    } else {
+                        Text("全部")
+                    }
+                }
+                Button {
+                    switchKind(.video)
+                } label: {
+                    if filter == .video {
+                        Label("视频", systemImage: "checkmark")
+                    } else {
+                        Text("视频")
+                    }
+                }
+                Button {
+                    switchKind(.photo)
+                } label: {
+                    if filter == .photo {
+                        Label("照片", systemImage: "checkmark")
+                    } else {
+                        Text("照片")
+                    }
                 }
             } label: {
                 HStack(spacing: 7) {
@@ -180,8 +217,6 @@ struct LibraryPickerView: View {
                 .padding(.vertical, 11)
                 .background(Capsule().fill(Duck.surface).glassEffect(.regular.interactive()))
             }
-            .buttonStyle(SquishButtonStyle())
-            .contextMenu { typeMenuItems }
 
             Spacer()
 
@@ -282,10 +317,15 @@ struct LibraryPickerView: View {
         if sizeFilterBytes > 0 {
             list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
-        if sort == .sizeDesc {
-            list.sort { a, b in (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1) }
-        } else {
+        switch sort {
+        case .timeDesc:
             list.sort { a, b in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
+        case .timeAsc:
+            list.sort { a, b in (a.creationDate ?? .distantPast) < (b.creationDate ?? .distantPast) }
+        case .sizeDesc:
+            list.sort { a, b in (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1) }
+        case .sizeAsc:
+            list.sort { a, b in (sizes[a.localIdentifier] ?? .max) < (sizes[b.localIdentifier] ?? .max) }
         }
         return list
     }
@@ -530,8 +570,15 @@ struct LibraryPickerView: View {
         ]
     }
 
+    /// 全选上限：超过 500 项时网格渲染与压缩队列都会卡顿；超限只选前 500 并提示
+    static let selectAllLimit = 500
+
     private func selectAllFiltered() {
         for asset in displayAssets where !selectedSet.contains(asset.localIdentifier) {
+            if selectedOrder.count >= Self.selectAllLimit {
+                selectLimitReached = true
+                break
+            }
             selectedOrder.append(asset.localIdentifier)
         }
     }
@@ -541,6 +588,10 @@ struct LibraryPickerView: View {
         if let idx = selectedOrder.firstIndex(of: id) {
             selectedOrder.remove(at: idx)
         } else {
+            if selectedOrder.count >= Self.selectAllLimit {
+                selectLimitReached = true
+                return
+            }
             selectedOrder.append(id)
         }
     }

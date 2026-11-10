@@ -70,6 +70,10 @@ struct CompressionSetupView: View {
         items.reduce(Int64(0)) { acc, p in acc + p.size }
     }
 
+    private var hasUnknownSizes: Bool {
+        items.allSatisfy { $0.size == 0 } && !items.isEmpty
+    }
+
     private var effectiveOptions: CompressionOptions {
         CompressionOptions(
             tier: tier,
@@ -124,8 +128,13 @@ struct CompressionSetupView: View {
 
     private var summaryHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("已选 \(items.count) 项 · 原始共 \(Fmt.bytes(totalInput))")
-                .font(.headline)
+            if hasUnknownSizes {
+                Text("已选 \(items.count) 项 · 大小统计中…")
+                    .font(.headline)
+            } else {
+                Text("已选 \(items.count) 项 · 原始共 \(Fmt.bytes(totalInput))")
+                    .font(.headline)
+            }
             Text("预计输出 ≈ \(Fmt.bytes(estimate))，可省 \(Fmt.percent(savingRatio))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -359,14 +368,27 @@ struct CompressionSetupView: View {
         }
     }
 
+    @State private var isStarting = false
+
     private var startBar: some View {
         Button {
+            guard !isStarting else { return }
+            isStarting = true
             persistDefaults()
             onStart(items, effectiveOptions)
         } label: {
-            Text("开始压缩（\(items.count) 项 · 预计输出 ≈ \(Fmt.bytes(estimate))）")
+            HStack(spacing: 8) {
+                if isStarting {
+                    ProgressView()
+                        .tint(Duck.ink)
+                }
+                Text(isStarting ? "正在添加任务…" : "开始压缩（\(items.count) 项 · 预计输出 ≈ \(Fmt.bytes(estimate))）")
+                    .fixedSize()
+            }
         }
         .buttonStyle(DuckPrimaryButtonStyle())
+        .disabled(isStarting)
+        .opacity(isStarting ? 0.7 : 1)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)

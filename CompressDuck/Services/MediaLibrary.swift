@@ -232,4 +232,14 @@ enum MediaLibrary {
             }
         }
     }
+
+    /// 未扫描完成时的粗估：视频按时长估（HEVC iPhone ~1MB/s），照片按像素估 12MP≈3MB
+    static func estimateAssetSize(_ asset: PHAsset) -> Int64 {
+        if asset.mediaType == .video {
+            let d = max(asset.duration, 1)
+            return Int64(d * 1_000_000)
+        }
+        let pixels = Double(asset.pixelWidth) * Double(asset.pixelHeight)
+        return Int64(pixels / 4_000_000) * 3_000_000
+    }
 }

@@ -62,6 +62,7 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showPicker) {
             LibraryPickerView { picked, options in
+                showPicker = false
                 startCompression(picked: picked, options: options)
             }
         }
