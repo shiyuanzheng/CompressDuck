@@ -670,8 +670,8 @@ final class QueueManager {
                     return
                 }
                 record.outputBytes = out.bytes
-                jobs[index].outputURL = finalOut.url
-                jobs[index].outputBytes = finalOut.bytes
+                jobs[index].outputURL = out.url
+                jobs[index].outputBytes = out.bytes
                 await autoSaveIfEnabled(index: index)
             } else {
                 jobs[index].phase = .compressing
