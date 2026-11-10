@@ -31,8 +31,6 @@ struct LibraryPickerView: View {
     @State private var assets: [PHAsset] = []
     @State private var sizes: [String: Int64] = [:]
     @State private var names: [String: String] = [:]
-    @State private var scanProgress: Double = 0
-    @State private var sizeScanDone = false
     @State private var selectedOrder: [String] = []
     @State private var pickedFiles: [PickedItem] = []
     @State private var showSetup = false
@@ -40,8 +38,9 @@ struct LibraryPickerView: View {
     @State private var importError: String?
     @State private var showSortMenu = false
 
+    /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
     private var scannedAssets: [PHAsset] {
-        assets.filter { sizes[$0.localIdentifier] != nil }
+        assets
     }
 
     private var selectedSet: Set<String> {
@@ -258,14 +257,15 @@ struct LibraryPickerView: View {
             .padding(.horizontal, 1)
         }
     }
-    /// 已扫描 + 通过筛选 + 排序后的素材
+    /// 通过筛选 + 排序后的素材。
+    /// 默认按时间排序（零依赖，打开即显示）；大小排序仅在扫描进行到该素材后生效。
     private var displayAssets: [PHAsset] {
         var list = scannedAssets
         if sizeFilterBytes > 0 {
-            list = list.filter { (sizes[$0.localIdentifier] ?? 0) >= sizeFilterBytes }
+            list = list.filter { (sizes[-e.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
         if sort == .sizeDesc {
-            list.sort { (sizes[$0.localIdentifier] ?? -1) > (sizes[$1.localIdentifier] ?? -1) }
+            list.sort { (sizes[-e.localIdentifier] ?? -1) > (sizes[.localIdentifier] ?? -1) }
         } else {
             list.sort { (a, b) in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
         }
@@ -340,20 +340,13 @@ struct LibraryPickerView: View {
         }
     }
 
-    /// 底部操作条：左侧单行状态（扫描时显示细进度条，完成后显示统计），右侧大按钮
+    /// 底部操作条：单行统计 + 大按钮（大小扫描静默后台进行，大小逐格原位补上）
     private var bottomBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(bottomSummary)
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Duck.ink)
-                    if !sizeScanDone {
-                        ProgressView(value: max(0.02, scanProgress))
-                            .tint(Duck.yellowDeep)
-                            .frame(width: 130)
-                    }
-                }
+                Text(bottomSummary)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Duck.ink)
                 Spacer()
                 Button {
                     showSetup = true
@@ -382,10 +375,7 @@ struct LibraryPickerView: View {
 
     private var bottomSummary: String {
         if allPicked.isEmpty {
-            if sizeScanDone {
-                return assets.count > 0 ? "共 \(assets.count) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
-            }
-            return "正在整理素材…"
+            return assets.count > 0 ? "共 \(assets.count) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
         }
         return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }
@@ -411,16 +401,16 @@ struct LibraryPickerView: View {
     /// 大小扫描：持久缓存优先。
     /// 相册标记未变 → 直接复用缓存，零扫描（VideoDuck"打开即用"的关键）；
     /// 标记变了 → 先用缓存打底，只重扫缓存里没有的素材，扫完写回缓存。
+    /// 大小扫描：持久缓存优先，静默后台进行（网格即时显示，大小逐格原位补上）。
+    /// 相册标记未变 → 直接复用缓存，零扫描；变了 → 缓存打底只实扫缺失项，扫完写回。
     private func scanSizes() {
         let snapshot = assets
-        sizeScanDone = false
-        scanProgress = 0
 
         let store = SizeScanCache.load()
         let cachedTokenMatch = store.modToken == SizeScanCache.currentToken()
-        var cached = store.entries
+        let cached = store.entries
 
-        // 先用缓存打底（同步，瞬时）
+        // 缓存打底（同步，瞬时）
         if !cached.isEmpty {
             var bootS: [String: Int64] = [:]
             var bootN: [String: String] = [:]
@@ -434,36 +424,19 @@ struct LibraryPickerView: View {
             names.merge(bootN) { _, new in new }
         }
 
-        // 需要实扫的素材：缓存缺失，或相册标记变了（缓存整体不可信）
-        let stale = cachedTokenMatch
+        // 需要实扫的：缓存缺失，或相册标记变了（缓存整体不可信）
         let needScan = snapshot.filter { a in
-            if !stale { return false }
+            if !cachedTokenMatch { return true }
             return cached[a.localIdentifier] == nil
         }
-
-        if needScan.isEmpty {
-            sizeScanDone = true
-            scanProgress = 1
-            return
-        }
+        guard !needScan.isEmpty else { return }
 
         Task.detached {
             var s: [String: Int64] = [:]
             var n: [String: String] = [:]
-            let total = max(1, needScan.count)
-            for (i, a) in needScan.enumerated() {
+            for a in needScan {
                 s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
                 n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
-                if (i + 1) % 40 == 0 || i + 1 == total {
-                    let batchS = s
-                    let batchN = n
-                    let progress = Double(i + 1) / Double(total)
-                    await MainActor.run {
-                        self.sizes.merge(batchS) { _, new in new }
-                        self.names.merge(batchN) { _, new in new }
-                        self.scanProgress = progress
-                    }
-                }
             }
             // 写回缓存（合并到旧缓存上，更新 token）
             var store = SizeScanCache.load()
@@ -475,8 +448,11 @@ struct LibraryPickerView: View {
             }
             store.modToken = SizeScanCache.currentToken()
             SizeScanCache.save(store)
+            let finalS = s
+            let finalN = n
             await MainActor.run {
-                self.sizeScanDone = true
+                self.sizes.merge(finalS) { _, new in new }
+                self.names.merge(finalN) { _, new in new }
             }
         }
     }
