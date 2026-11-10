@@ -1,0 +1,211 @@
+import SwiftUI
+import SwiftData
+import Charts
+
+struct HistoryView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \CompressionRecord.createdAt, order: .reverse)
+    private var records: [CompressionRecord]
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if records.isEmpty {
+                    emptyView
+                } else {
+                    list
+                }
+            }
+            .navigationTitle("历史记录")
+            .background(Color(.systemGroupedBackground))
+        }
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 10) {
+            Text("🦆")
+                .font(.system(size: 52))
+            Text("还没有记录")
+                .font(.headline)
+            Text("去压缩第一个视频或照片试试")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var doneRecords: [CompressionRecord] {
+        records.filter { r in r.status == .done }
+    }
+
+    private var totalFreed: Int64 {
+        doneRecords.reduce(Int64(0)) { acc, r in acc + r.savedBytes }
+    }
+
+    private var totalInput: Int64 {
+        doneRecords.reduce(Int64(0)) { acc, r in acc + r.inputBytes }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("累计腾出 \(Fmt.bytes(totalFreed))")
+                        .font(.title3.weight(.heavy))
+                    Text("共 \(doneRecords.count) 个文件，平均省 \(avgText)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .listRowBackground(Color.accentColor.opacity(0.15))
+            }
+
+            Section("每周腾出空间") {
+                if weekly.count > 1 {
+                    Chart(weekly, id: \.label) { item in
+                        BarMark(
+                            x: .value("周", item.label),
+                            y: .value("GB", item.gb)
+                        )
+                        .foregroundStyle(Color.accentColor)
+                        .cornerRadius(4)
+                    }
+                    .chartYAxisLabel("GB")
+                    .frame(height: 140)
+                    .listRowBackground(Color.clear)
+                } else {
+                    Text("压缩更多文件后，这里会展示每周节省空间趋势")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            ForEach(groups, id: \.key) { g in
+                Section(g.key) {
+                    ForEach(g.items) { r in
+                        RecordRow(record: r, showsBackground: false)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    modelContext.delete(r)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private var avgText: String {
+        guard totalInput > 0 else { return "0%" }
+        let ratio = Double(totalFreed) / Double(totalInput)
+        return Fmt.percent(ratio)
+    }
+
+    private var weekly: [(label: String, gb: Double)] {
+        let cal = Calendar.current
+        var buckets: [Date: Int64] = [:]
+        for r in doneRecords {
+            let weekStart = cal.dateInterval(of: .weekOfYear, for: r.createdAt)?.start ?? r.createdAt
+            buckets[weekStart, default: 0] += r.savedBytes
+        }
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return buckets.keys.sorted().suffix(8).map { day in
+            (label: f.string(from: day), gb: Double(buckets[day] ?? 0) / 1_000_000_000.0)
+        }
+    }
+
+    private var groups: [(key: String, items: [CompressionRecord])] {
+        let cal = Calendar.current
+        let byDay = Dictionary(grouping: records) { r in
+            cal.startOfDay(for: r.createdAt)
+        }
+        let days = byDay.keys.sorted { a, b in a > b }
+        return days.map { day in
+            let items = (byDay[day] ?? []).sorted { a, b in a.createdAt > b.createdAt }
+            return (key: dayTitle(day), items: items)
+        }
+    }
+
+    private func dayTitle(_ d: Date) -> String {
+        if Calendar.current.isDateInToday(d) { return "今天" }
+        if Calendar.current.isDateInYesterday(d) { return "昨天" }
+        let f = DateFormatter()
+        f.dateFormat = "M月d日"
+        return f.string(from: d)
+    }
+}
+
+/// 历史记录行（首页与历史页共用）
+struct RecordRow: View {
+    let record: CompressionRecord
+    var showsBackground: Bool = true
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.accentColor.opacity(0.18))
+                Image(systemName: record.kind == .video ? "video.fill" : "photo.on.rectangle")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(record.filename)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                statusText
+            }
+            Spacer()
+            badge
+        }
+        .padding(showsBackground ? 10 : 0)
+        .background(
+            Group {
+                if showsBackground {
+                    RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemGroupedBackground))
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var statusText: some View {
+        switch record.status {
+        case .done:
+            Text("\(Fmt.bytes(record.inputBytes)) → \(Fmt.bytes(record.outputBytes))")
+        case .skipped:
+            Text("已是最优，未改动")
+        case .failed:
+            Text(record.errorText ?? "失败")
+                .foregroundStyle(Color.red)
+        case .pending:
+            Text("待处理")
+        case .running:
+            Text("处理中")
+        }
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        switch record.status {
+        case .done:
+            if let p = record.savingsPercent {
+                TagBadge("省 \(Fmt.percent(p))", Duck.green)
+            } else {
+                TagBadge("完成", .secondary)
+            }
+        case .skipped:
+            TagBadge("已最优", Duck.muted)
+        case .failed:
+            TagBadge("失败", Duck.red)
+        case .pending:
+            TagBadge("待处理", Duck.orange)
+        case .running:
+            TagBadge("处理中", Duck.orange)
+        }
+    }
+}

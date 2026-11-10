@@ -1,0 +1,6 @@
+CompressDuck.xcodeproj/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/

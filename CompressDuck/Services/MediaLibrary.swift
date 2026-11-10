@@ -1,0 +1,222 @@
+import Foundation
+import Photos
+import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// 相册与文件：权限、素材获取、缩略图、源文件读取、保存删除、文件导入
+enum MediaLibrary {
+    static let imageManager = PHCachingImageManager()
+
+    // MARK: 权限
+
+    static var authStatus: PHAuthorizationStatus {
+        PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    }
+
+    static func requestAccess() async -> PHAuthorizationStatus {
+        await withCheckedContinuation { cont in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                cont.resume(returning: status)
+            }
+        }
+    }
+
+    // MARK: 素材
+
+    static func fetchAssets(filter: MediaKind?) -> [PHAsset] {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if filter == MediaKind.video {
+            return PHAsset.fetchAssets(with: .video, options: opts).objects()
+        }
+        if filter == MediaKind.photo {
+            return PHAsset.fetchAssets(with: .image, options: opts).objects()
+        }
+        let vids = PHAsset.fetchAssets(with: .video, options: opts).objects()
+        let pics = PHAsset.fetchAssets(with: .image, options: opts).objects()
+        return (vids + pics).sorted { a, b in
+            (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
+        }
+    }
+
+    static func fileSize(of asset: PHAsset) -> Int64? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        var result: Int64?
+        for r in resources {
+            let ok = (r.type == .video || r.type == .fullSizeVideo || r.type == .photo || r.type == .fullSizePhoto)
+            if ok, let n = r.value(forKey: "fileSize") as? NSNumber {
+                result = n.int64Value
+                break
+            }
+        }
+        return result
+    }
+
+    static func originalFilename(of asset: PHAsset) -> String? {
+        PHAssetResource.assetResources(for: asset).first?.originalFilename
+    }
+
+    static func lookupAsset(id: String) -> PHAsset? {
+        PHObject.localIdentifiers([id]).compactMap { obj in obj as? PHAsset }.first
+    }
+
+    // MARK: 缩略图
+
+    @discardableResult
+    static func thumbnail(asset: PHAsset, pixelSize: CGSize, completion: @escaping (UIImage?) -> Void) -> PHImageRequestID {
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .opportunistic
+        opts.isNetworkAccessAllowed = true
+        return imageManager.requestImage(
+            for: asset,
+            targetSize: pixelSize,
+            contentMode: .aspectFill,
+            options: opts
+        ) { image, info in
+            completion(image)
+        }
+    }
+
+    static func cancelThumbnail(_ id: PHImageRequestID) {
+        imageManager.cancelImageRequest(id)
+    }
+
+    // MARK: 源文件读取
+
+    static func copyVideoToFile(asset: PHAsset) async throws -> URL {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let resource = resources.first { r in r.type == .video }
+            ?? resources.first { r in r.type == .fullSizeVideo }
+            ?? resources.first
+        guard let resource else { throw CompressionError.noData }
+        CleanupService.ensureDir()
+        let name = "in_" + UUID().uuidString + ".mov"
+        let url = FileManager.duckTemp.appending(path: name)
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return try await withCheckedThrowingContinuation { cont in
+            PHAssetResourceManager.default().writeData(
+                for: resource,
+                toFile: url,
+                options: options
+            ) { error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: url)
+                }
+            }
+        }
+    }
+
+    static func photoData(asset: PHAsset) async throws -> Data {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let resource = resources.first { r in r.type == .fullSizePhoto }
+            ?? resources.first { r in r.type == .photo }
+            ?? resources.first
+        guard let resource else { throw CompressionError.noData }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return try await withCheckedThrowingContinuation { cont in
+            var buffer = Data()
+            PHAssetResourceManager.default().requestData(
+                for: resource,
+                options: options,
+                dataReceivedHandler: { chunk in buffer.append(chunk) },
+                completionHandler: { data, error in
+                    if let error {
+                        cont.resume(throwing: error)
+                    } else if let data {
+                        cont.resume(returning: data)
+                    } else if !buffer.isEmpty {
+                        cont.resume(returning: buffer)
+                    } else {
+                        cont.resume(throwing: CompressionError.noData)
+                    }
+                }
+            )
+        }
+    }
+
+    // MARK: 保存与删除
+
+    static func saveFile(kind: MediaKind, fileURL: URL, filename: String) async throws -> String {
+        CleanupService.ensureDir()
+        var newID: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let resOpts = PHAssetResourceCreationOptions()
+            resOpts.originalFilename = filename
+            let request = PHAssetCreationRequest.forAsset()
+            if kind == MediaKind.video {
+                request.addResource(with: .video, fileURL: fileURL, options: resOpts)
+            } else {
+                request.addResource(with: .photo, fileURL: fileURL, options: resOpts)
+            }
+            newID = request.placeholderForCreatedAsset?.localIdentifier
+        }
+        guard let id = newID else { throw CompressionError.saveFailed }
+        return id
+    }
+
+    static func deleteAssets(localIDs: [String]) async throws {
+        let assets = localIDs.compactMap { lookupAsset(id: $0) }
+        guard !assets.isEmpty else { return }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(assets as NSArray)
+        }
+    }
+    // MARK: 文件导入（"文件"App）
+
+    static func mediaKind(of url: URL) -> MediaKind? {
+        let ext = url.pathExtension.lowercased()
+        let videoExts: Set<String> = ["mov", "mp4", "m4v", "avi", "mkv", "webm", "3gp", "mts", "mpg", "mpeg"]
+        let imageExts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tiff", "tif", "bmp", "dng"]
+        if videoExts.contains(ext) { return .video }
+        if imageExts.contains(ext) { return .photo }
+        if let type = try? url.resourceValues(forKeys: .contentTypeKey).contentType {
+            if type.conforms(to: .movie) || type.conforms(to: .video) { return .video }
+            if type.conforms(to: .image) { return .photo }
+        }
+        return nil
+    }
+
+    /// 把"文件"App 里选中的文件拷进临时目录（复制后即解除安全作用域）
+    static func importFile(from url: URL) throws -> PickedItem {
+        guard let kind = mediaKind(of: url) else { throw CompressionError.unsupportedFile }
+        CleanupService.ensureDir()
+        let dest = FileManager.duckTemp.appending(path: "imp_" + UUID().uuidString + "_" + url.lastPathComponent)
+        try FileManager.default.copyItem(at: url, to: dest)
+        let size = FileManager.default.fileSize(at: dest)
+        return PickedItem(id: dest.path, kind: kind, size: size, filename: url.lastPathComponent, asset: nil, fileURL: dest)
+    }
+
+    /// 文件缩略图：视频取首帧，图片走 ImageIO
+    static func fileThumbnail(url: URL, pixelSize: CGSize, completion: @escaping (UIImage?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var image: UIImage?
+            if mediaKind(of: url) == MediaKind.video {
+                let generator = AVAssetImageGenerator(asset: AVAsset(url: url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = pixelSize
+                let time = CMTime(seconds: 0.3, preferredTimescale: 600)
+                if let cg = try? generator.copyCGImage(at: time, actualTime: nil) {
+                    image = UIImage(cgImage: cg)
+                }
+            } else if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                let maxDim = max(pixelSize.width, pixelSize.height)
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxDim
+                ]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                    image = UIImage(cgImage: cg)
+                }
+            }
+            DispatchQueue.main.async {
+                completion(image)
+            }
+        }
+    }
+}

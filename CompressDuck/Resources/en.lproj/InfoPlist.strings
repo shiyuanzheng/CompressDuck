@@ -1,0 +1,3 @@
+CFBundleDisplayName = "CompressDuck";
+NSPhotoLibraryUsageDescription = "CompressDuck needs photo library access to pick the videos and photos you want to compress. Everything is processed on-device.";
+NSPhotoLibraryAddUsageDescription = "Used to save compressed videos and photos back to your library.";

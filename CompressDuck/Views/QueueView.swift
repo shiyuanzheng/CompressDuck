@@ -1,0 +1,390 @@
+import SwiftUI
+import Photos
+
+/// 压缩队列与结果页：实时进度、取消、保存、批量删原片提示
+struct QueueView: View {
+    var onFinish: () -> Void
+
+    @Environment(QueueManager.self) private var queue
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    summaryCard
+                    ForEach(queue.jobs) { job in
+                        JobRow(
+                            job: job,
+                            onCancel: { queue.cancel(id: job.id) },
+                            onRetry: { queue.retry(id: job.id) },
+                            onSave: { Task { await queue.saveJob(id: job.id) } },
+                            onReplace: { Task { await queue.replaceOriginal(id: job.id) } }
+                        )
+                    }
+                    if queue.allFinished && !queue.replaceableJobs.isEmpty && !queue.deletePromptDismissed {
+                        deletePromptCard
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(queue.allFinished ? "压缩完成" : "压缩中")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("后台运行") { onFinish() }
+                        .opacity(queue.allFinished ? 0 : 1)
+                }
+            }
+            .safeAreaInset(edge: .bottom) { bottomBar }
+        }
+        .interactiveDismissDisabled(!queue.allFinished)
+    }
+
+    private var summaryCard: some View {
+        VStack(spacing: 8) {
+            if queue.allFinished {
+                Text("嘎！搞定 🎉")
+                    .font(.title2.weight(.heavy))
+                Text("本次腾出 \(Fmt.bytes(queue.freedThisSession)) · 完成 \(queue.doneCount)/\(queue.jobs.count)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(Int(queue.overallProgress * 100))%")
+                    .font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit())
+                    .contentTransition(.numericText(value: queue.overallProgress))
+                    .animation(.snappy(duration: 0.35), value: queue.overallProgress)
+                Text("正在处理第 \(queue.busyJobText) 项 · 本次已腾出 \(Fmt.bytes(queue.freedThisSession))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                ProgressView(value: queue.overallProgress)
+                    .tint(Color.accentColor)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(20)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
+        .scaleEffect(queue.allFinished ? 1 : 0.97)
+        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: queue.allFinished)
+    }
+
+    private var deletePromptCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("是否删除原片，彻底腾出空间？", systemImage: "trash.circle.fill")
+                .font(.subheadline.weight(.bold))
+            Text("压缩件已保存到相册，删除原片还可以再省 \(Fmt.bytes(queue.replaceableBytes))。系统会弹出确认，删除后无法恢复。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button {
+                    Task { await queue.deleteOriginalsForDoneJobs() }
+                } label: {
+                    Text("删除 \(queue.replaceableJobs.count) 个原片")
+                        .font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color.red.opacity(0.12))
+                        )
+                }
+                .buttonStyle(.plain)
+                Button {
+                    queue.deletePromptDismissed = true
+                } label: {
+                    Text("保留原片")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemFill)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            if queue.allFinished {
+                if !queue.unsavedJobs.isEmpty {
+                    Button {
+                        Task { await queue.saveAllUnsaved() }
+                    } label: {
+                        Text("全部保存到相册")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemFill)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    queue.clearFinished()
+                    onFinish()
+                } label: {
+                    Text("完成")
+                        .font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor))
+                        .foregroundStyle(Color.black)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(role: .destructive) {
+                    queue.cancelAll()
+                } label: {
+                    Text("全部取消")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemFill)))
+                        .foregroundStyle(Color.red)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+}
+
+// MARK: - JobRow
+
+    struct JobRow: View {
+        let job: QueueManager.Job
+        var onCancel: () -> Void
+        var onRetry: () -> Void
+        var onSave: () -> Void
+        var onReplace: () -> Void
+
+        @State private var confirmReplace = false
+        @State private var showCompare = false
+
+        var body: some View {
+            HStack(spacing: 12) {
+                AssetThumbView(asset: job.asset, fileURL: job.fileURL)
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(job.record.filename)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    statusLine
+                    if job.phase == .compressing {
+                        ProgressView(value: job.progress)
+                            .tint(Duck.yellowDeep)
+                            .padding(.top, 2)
+                    }
+                }
+                Spacer()
+                actions
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemGroupedBackground)))
+            &
+            .sheet(isPresented: $showCompare) {
+                QualityCompareView(
+                    originalAsset: job.asset,
+                    originalFileURL: job.fileURL,
+                    compressedURL: job.outputURL ?? URL(fileURLWithPath: "")
+                )
+            } {
+                Button("保存压缩件并删除原片", role: .destructive) { onReplace() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("压缩件会先保存到相册，原片将从相册删除，系统会再次确认。")
+            }
+        }
+    }
+
+extension QueueView.JobRow {
+    var statusLine: some View {
+        Group {
+            switch job.phase {
+            case .waiting:
+                Text("排队中…")
+            case .preparing:
+                Text("准备中…")
+            case .downloading:
+                Text("获取原片中…（iCloud 素材可能较慢）")
+            case .compressing:
+                Text("压缩中 \(Int(job.progress * 100))% · \(Fmt.bytes(job.record.inputBytes))")
+            case .saving:
+                Text("保存到相册中…")
+            case .done:
+                Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
+            case .skipped:
+                Text("已经很小，未改动")
+            case .failed:
+                Text(job.record.errorText ?? "失败")
+                    .foregroundStyle(Color.red)
+            case .canceled:
+                Text("已取消")
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(job.record.status == .failed ? Duck.red : Duck.muted)
+        .lineLimit(1)
+    }
+
+    var savedRatio: Double {
+        guard job.record.inputBytes > 0 else { return 0 }
+        return max(0, Double(job.record.inputBytes - job.outputBytes) / Double(job.record.inputBytes))
+    }
+
+    @ViewBuilder
+    var actions: some View {
+        switch job.phase {
+        case .waiting, .preparing, .compressing:
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+        case .saving:
+            ProgressView()
+        case .done:
+            HStack(spacing: 10) {
+                if job.savedLocalID == nil, let url = job.outputURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if job.outputURL != nil {
+                    Button("对比") { showCompare = true }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                if job.savedLocalID == nil, job.outputURL != nil {
+                    Button("保存") { onSave() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+                if job.savedLocalID != nil {
+                    if job.record.replacedOriginal {
+                        TagBadge("已替换", Duck.orange)
+                    } else {
+                        Button("替换原片…") { confirmReplace = true }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
+        case .skipped:
+            TagBadge("已最优", Duck.muted)
+        case .failed:
+            HStack(spacing: 8) {
+                TagBadge("失败", Duck.red)
+                Button {
+                    onRetry()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        case .canceled:
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - 画质对比（原片 vs 压缩后）
+
+struct QualityCompareView: View {
+    let originalAsset: PHAsset?
+    let originalFileURL: URL?
+    let compressedURL: URL
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var originalImage: UIImage?
+    @State private var compressedImage: UIImage?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    HStack(alignment: .top, spacing: 10) {
+                        comparePane(
+                            title: "原片",
+                            image: originalImage,
+                            note: (originalAsset == nil && originalFileURL != nil) ? "文件导入的原片已清理，仅显示压缩后" : nil
+                        )
+                        comparePane(title: "压缩后", image: compressedImage, note: nil)
+                    }
+                    Text("提示：相同亮度下看暗部与噪点，压缩件通常损失最小")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("画质对比")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { load() }
+        }
+    }
+
+    private func comparePane(title: String, image: UIImage?, note: String?) -> some View {
+        VStack(spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color(.tertiarySystemFill))
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else if note == nil {
+                    ProgressView()
+                }
+                if let note {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 260)
+        }
+    }
+
+    private func load() {
+        if let asset = originalAsset {
+            MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 900, height: 900)) { img in
+                Task { @MainActor in
+                    originalImage = img
+                }
+            }
+        } else if let originalFileURL {
+            MediaLibrary.fileThumbnail(url: originalFileURL, pixelSize: CGSize(width: 900, height: 900)) { img in
+                Task { @MainActor in
+                    originalImage = img
+                }
+            }
+        }
+        MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 900, height: 900)) { img in
+            Task { @MainActor in
+                compressedImage = img
+            }
+        }
+    }
+}

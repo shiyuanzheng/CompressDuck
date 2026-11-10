@@ -1,0 +1,614 @@
+import Foundation
+import Photos
+import SwiftData
+import Observation
+import UIKit
+import UserNotifications
+import os
+
+/// 压缩队列：串行处理、实时进度、随时取消、断点续压（任务落库，启动后自动继续）
+@MainActor
+@Observable
+final class QueueManager {
+    enum Phase: Equatable {
+        case waiting
+        case preparing
+        case downloading
+        case compressing
+        case saving
+        case done
+        case skipped
+        case failed
+        case canceled
+    }
+
+    struct Job: Identifiable {
+        let id: UUID
+        let record: CompressionRecord
+        var asset: PHAsset?
+        var fileURL: URL?
+        var phase: Phase
+        var progress: Double
+        var outputURL: URL?
+        var savedLocalID: String?
+        var outputBytes: Int64
+
+        init(record: CompressionRecord) {
+            self.id = record.id
+            self.record = record
+            self.phase = .waiting
+            self.progress = 0
+            self.outputURL = nil
+            self.savedLocalID = nil
+            self.outputBytes = 0
+        }
+
+        var isBusy: Bool {
+            phase == .waiting || phase == .preparing || phase == .downloading || phase == .compressing || phase == .saving
+        }
+
+        var isTerminal: Bool {
+            !isBusy && phase != .canceled
+        }
+    }
+
+    private(set) var jobs: [Job] = []
+    private(set) var isRunning = false
+    var modelContext: ModelContext?
+    private var activeCancelFlag: CancelFlag?
+
+    /// 本轮会话中，用户已明确选择"保留原片"，不再重复弹删除提示
+    var deletePromptDismissed = false
+
+    var doneCount: Int {
+        jobs.filter { job in job.phase == .done }.count
+    }
+
+    var allFinished: Bool {
+        !jobs.isEmpty && jobs.allSatisfy { job in job.isTerminal }
+    }
+
+    var freedThisSession: Int64 {
+        jobs.reduce(Int64(0)) { acc, job in
+            if job.phase == .done { return acc + job.record.savedBytes }
+            return acc
+        }
+    }
+
+    /// 已压缩完成且压缩件已入库、原片还没删的（可批量删除原片）
+    var replaceableJobs: [Job] {
+        jobs.filter { job in
+            job.phase == .done && job.savedLocalID != nil && !job.record.replacedOriginal
+        }
+    }
+
+    var unsavedJobs: [Job] {
+        jobs.filter { job in
+            job.phase == .done && job.savedLocalID == nil && job.outputURL != nil
+        }
+    }
+
+    var busyJobIndex: Int? {
+        jobs.firstIndex { job in job.isBusy }
+    }
+    var busyJobsCount: Int {
+        jobs.filter { j in j.isBusy }.count
+    }
+
+    var busyJobText: String {
+        if let i = busyJobIndex {
+            return "\(i + 1)/\(jobs.count)"
+        }
+        return "-/\(jobs.count)"
+    }
+
+    var replaceableBytes: Int64 {
+        replaceableJobs.reduce(Int64(0)) { acc, job in acc + job.record.savedBytes }
+    }
+    var overallProgress: Double {
+        guard !jobs.isEmpty else { return 0 }
+        var sum = 0.0
+        for job in jobs {
+            if job.isTerminal {
+                sum += 1
+            } else if job.phase == .compressing {
+                sum += min(1, max(0, job.progress))
+            } else if job.phase == .saving {
+                sum += 0.97
+            }
+        }
+        return sum / Double(jobs.count)
+    }
+
+    // MARK: 入队与续压
+
+    func enqueue(records: [CompressionRecord]) {
+        for r in records where r.status == .pending || r.status == .running {
+            if jobs.contains(where: { j in j.id == r.id }) { continue }
+            r.statusRaw = JobStatus.pending.rawValue
+            let job = Job(record: r)
+            if let sp = r.sourceFilePath, !sp.isEmpty {
+                job.fileURL = URL(fileURLWithPath: sp)
+            }
+            jobs.append(job)
+        }
+        requestNotificationPermissionIfNeeded()
+        saveContext()
+        startIfNeeded()
+    }
+
+    /// 启动时把上次没压完的任务重新排队
+    func resumePendingIfEnabled() {
+        let defaults = UserDefaults.standard
+        let enabled = defaults.object(forKey: SettingsKeys.autoResume) == nil
+            ? true
+            : defaults.bool(forKey: SettingsKeys.autoResume)
+        guard enabled, let ctx = modelContext else { return }
+        let all = (try? ctx.fetch(FetchDescriptor<CompressionRecord>())) ?? []
+        let pending = all.filter { r in r.status == .pending || r.status == .running }
+        guard !pending.isEmpty else { return }
+        enqueue(records: pending)
+    }
+
+    private func startIfNeeded() {
+        if isRunning { return }
+        guard jobs.contains(where: { j in j.phase == .waiting }) else { return }
+        isRunning = true
+        Task { await processQueue() }
+    }
+
+    private func processQueue() async {
+        isRunning = true
+        beginBackgroundKeepAlive()
+        defer {
+            endBackgroundKeepAlive()
+            notifyCompletionIfUseful()
+        }
+        await withTaskGroup(of: Void.self) { group in
+            var active = 0
+            while true {
+                if let idx = jobs.firstIndex(where: { j in j.phase == .waiting }) {
+                    let isVideo = jobs[idx].record.kind == .video
+                    let canStart = isVideo ? (active == 0) : (active < photoConcurrency)
+                    if canStart {
+                        jobs[idx].phase = .preparing
+                        active += 1
+                        let captured = idx
+                        group.addTask { [weak self] in
+                            await self?.runJob(index: captured)
+                        }
+                        continue
+                    }
+                }
+                if active > 0 {
+                    _ = await group.next()
+                    active -= 1
+                } else {
+                    break
+                }
+            }
+        }
+        isRunning = false
+    }
+
+    // MARK: 单个任务执行
+
+    private func runJob(index: Int) async {
+        guard index < jobs.count else { return }
+        let record = jobs[index].record
+        if let sp = record.sourceFilePath, !sp.isEmpty {
+            return await runFileJob(index: index)
+        }
+        jobs[index].phase = .preparing
+        record.statusRaw = JobStatus.running.rawValue
+        saveContext()
+
+        let flag = CancelFlag()
+        activeCancelFlag = flag
+        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
+        let recordID = record.id
+        let onProgress: @Sendable (Double) -> Void = { p in
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .duckJobProgress, object: nil, userInfo: ["id": recordID, "p": p])
+            }
+        }
+
+        do {
+            guard let asset = MediaLibrary.lookupAsset(id: record.assetLocalID) else {
+                throw CompressionError.assetGone
+            }
+            jobs[index].asset = asset
+            let options = record.options
+
+            if record.kind == MediaKind.video {
+                jobs[index].phase = .compressing
+                jobs[index].phase = .downloading
+                let inputURL = try await MediaLibrary.copyVideoToFile(asset: asset)
+                defer { try? FileManager.default.removeItem(at: inputURL) }
+                record.inputBytes = MediaLibrary.fileSize(of: asset)
+                    ?? FileManager.default.fileSize(at: inputURL)
+                let out = try await VideoCompressor.compress(
+                    inputURL: inputURL,
+                    options: options,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                let limit = Int64(Double(record.inputBytes) * 0.98)
+                if out.bytes >= record.inputBytes || out.bytes >= limit {
+                    record.statusRaw = JobStatus.skipped.rawValue
+                    record.finishedAt = Date()
+                    jobs[index].phase = .skipped
+                    try? FileManager.default.removeItem(at: out.url)
+                    saveContext()
+                    return
+                }
+                record.outputBytes = out.bytes
+                jobs[index].outputURL = out.url
+                jobs[index].outputBytes = out.bytes
+                await autoSaveIfEnabled(index: index)
+            } else {
+                jobs[index].phase = .compressing
+                jobs[index].phase = .downloading
+                let data = try await MediaLibrary.photoData(asset: asset)
+                record.inputBytes = Int64(data.count)
+                jobs[index].progress = 0.5
+                let outData = try PhotoCompressor.compress(data: data, options: options)
+                let limit = Int64(Double(data.count) * 0.98)
+                if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
+                    record.statusRaw = JobStatus.skipped.rawValue
+                    record.finishedAt = Date()
+                    jobs[index].phase = .skipped
+                    saveContext()
+                    return
+                }
+                let ext = options.format == OutputFormat.hevc ? "heic" : "jpg"
+                let name = "out_" + UUID().uuidString + "." + ext
+                let outURL = FileManager.duckTemp.appending(path: name)
+                try outData.write(to: outURL, options: .atomic)
+                record.outputBytes = Int64(outData.count)
+                jobs[index].outputURL = outURL
+                jobs[index].outputBytes = record.outputBytes
+                await autoSaveIfEnabled(index: index)
+            }
+
+            record.finishedAt = record.finishedAt ?? Date()
+            DuckLog.compress.info("任务完成: (record.filename) (record.inputBytes)->(record.outputBytes)")
+            saveContext()
+        } catch is CancellationError {
+            record.statusRaw = JobStatus.pending.rawValue
+            record.errorText = nil
+            jobs[index].phase = .canceled
+            saveContext()
+        } catch {
+            record.statusRaw = JobStatus.failed.rawValue
+            record.errorText = error.localizedDescription
+            DuckLog.compress.error("任务失败: (error.localizedDescription)")
+            record.finishedAt = Date()
+            jobs[index].phase = .failed
+            saveContext()
+        }
+    }
+
+    // MARK: 进度回传与工具
+
+    private var progressObserver: (any NSObjectProtocol)?
+    private let progressQueueLabel = "duck.progress"
+
+    init() {
+        progressObserver = NotificationCenter.default.addObserver(
+            forName: .duckJobProgress,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard let id = note.userInfo?["id"] as? UUID else { return }
+            let p = (note.userInfo?["p"] as? NSNumber)?.doubleValue ?? 0
+            Task { @MainActor in
+                QueueManager.sharedMain?.setProgress(recordID: id, p)
+            }
+        }
+    }
+
+    static var sharedMain: QueueManager?
+
+    private func setProgress(recordID: UUID, _ p: Double) {
+        guard let idx = jobs.firstIndex(where: { j in j.id == recordID }) else { return }
+        jobs[idx].progress = p
+        if jobs[idx].phase == .preparing {
+            jobs[idx].phase = .compressing
+        }
+    }
+
+    private func saveContext() {
+        try? modelContext?.save()
+    }
+
+    // MARK: 保存 / 替换 / 删除
+
+    private func autoSaveIfEnabled(index: Int) async {
+        guard index < jobs.count else { return }
+        guard let url = jobs[index].outputURL else { return }
+        let defaults = UserDefaults.standard
+        let auto = defaults.object(forKey: SettingsKeys.autoSave) == nil
+            ? true
+            : defaults.bool(forKey: SettingsKeys.autoSave)
+        if !auto {
+            jobs[index].phase = .done
+            return
+        }
+        await saveJob(index: index)
+    }
+
+    private func saveJob(index: Int) async {
+        guard index < jobs.count else { return }
+        guard let url = jobs[index].outputURL else { return }
+        let record = jobs[index].record
+        jobs[index].phase = .saving
+        do {
+            let newID = try await MediaLibrary.saveFile(
+                kind: record.kind,
+                fileURL: url,
+                filename: record.filename
+            )
+            if index < jobs.count {
+                jobs[index].savedLocalID = newID
+                jobs[index].record.outputAssetLocalID = newID
+                try? FileManager.default.removeItem(at: url)
+                jobs[index].outputURL = nil
+                jobs[index].phase = .done
+            }
+        } catch {
+            if index < jobs.count {
+                jobs[index].record.errorText = "保存失败: " + error.localizedDescription
+                jobs[index].phase = .done
+            }
+        }
+        saveContext()
+    }
+
+    func saveJob(id: UUID) async {
+        guard let idx = jobs.firstIndex(where: { j in j.id == id }) else { return }
+        await saveJob(index: idx)
+    }
+
+    func saveAllUnsaved() async {
+        let ids = unsavedJobs.map { job in job.id }
+        for id in ids {
+            await saveJob(id: id)
+        }
+    }
+
+    /// 单项"替换原片"：先把压缩件存回相册，再删除原片
+    func replaceOriginal(id: UUID) async {
+        guard let idx = jobs.firstIndex(where: { j in j.id == id }) else { return }
+        if jobs[idx].savedLocalID == nil {
+            await saveJob(index: idx)
+        }
+        guard let i2 = jobs.firstIndex(where: { j in j.id == id }),
+              jobs[i2].savedLocalID != nil else { return }
+        let assetID = jobs[i2].record.assetLocalID
+        do {
+            try await MediaLibrary.deleteAssets(localIDs: [assetID])
+            if let i3 = jobs.firstIndex(where: { j in j.id == id }) {
+                jobs[i3].record.replacedOriginal = true
+            }
+        } catch {
+            // 用户在系统确认框点了取消等场景，静默保留原片
+        }
+        saveContext()
+    }
+
+    /// 批量删除已完成任务的原片（系统会再弹一次确认）
+    func deleteOriginalsForDoneJobs() async {
+        let ids = replaceableJobs.map { job in job.record.assetLocalID }
+        guard !ids.isEmpty else { return }
+        do {
+            try await MediaLibrary.deleteAssets(localIDs: ids)
+            for job in replaceableJobs {
+                job.record.replacedOriginal = true
+            }
+        } catch {
+            // 用户取消或失败：保留原片
+        }
+        saveContext()
+    }
+
+
+    // MARK: 取消与收尾
+
+    func cancel(id: UUID) {
+        guard let idx = jobs.firstIndex(where: { j in j.id == id }) else { return }
+        if jobs[idx].phase == .waiting {
+            jobs[idx].record.statusRaw = JobStatus.pending.rawValue
+            jobs[idx].phase = .canceled
+        } else {
+            activeCancelFlag?.cancel()
+        }
+    }
+    func cancelAll() {
+        for i in jobs.indices where jobs[i].phase == .waiting {
+            jobs[i].record.statusRaw = JobStatus.pending.rawValue
+            jobs[i].phase = .canceled
+        }
+        activeCancelFlag?.cancel()
+    }
+
+    /// 失败任务单项重试（重置为等待并重新入队）
+    func retry(id: UUID) {
+        guard let idx = jobs.firstIndex(where: { j in j.id == id }) else { return }
+        guard jobs[idx].phase == .failed else { return }
+        let r = jobs[idx].record
+        r.statusRaw = JobStatus.pending.rawValue
+        r.errorText = nil
+        r.finishedAt = nil
+        jobs[idx].phase = .waiting
+        jobs[idx].progress = 0
+        saveContext()
+        startIfNeeded()
+    }
+
+    // MARK: 后台保活与完成通知
+
+    static let photoConcurrency = 4
+
+    private var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+
+    private func beginBackgroundKeepAlive() {
+        guard bgTaskID == .invalid else { return }
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "duck.compress") { [weak self] in
+            self?.endBackgroundKeepAlive()
+        }
+    }
+
+    private func endBackgroundKeepAlive() {
+        guard bgTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(bgTaskID)
+        bgTaskID = .invalid
+    }
+
+    private func notifyCompletionIfUseful() {
+        guard allFinished else { return }
+        guard UIApplication.shared.applicationState != .active else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "压缩完成 🦆"
+        content.body = "本次腾出 \(Fmt.bytes(freedThisSession))，回来看看结果"
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func requestNotificationPermissionIfNeeded() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+    /// 离开任务页时清理：未保存的输出文件一并删除
+    func clearFinished() {
+        for job in jobs where job.savedLocalID == nil {
+            if let url = job.outputURL {
+                try? FileManager.default.removeItem(at: url)
+                job.record.statusRaw = JobStatus.done.rawValue
+            }
+        }
+        jobs.removeAll()
+        activeCancelFlag = nil
+        deletePromptDismissed = false
+    }
+
+    deinit {
+        if let observer = progressObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    // MARK: 文件来源任务（"文件"App 导入）
+
+    private func runFileJob(index: Int) async {
+        guard index < jobs.count else { return }
+        let record = jobs[index].record
+        jobs[index].phase = .preparing
+        record.statusRaw = JobStatus.running.rawValue
+        saveContext()
+
+        let flag = CancelFlag()
+        activeCancelFlag = flag
+        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
+        let recordID = record.id
+        let onProgress: @Sendable (Double) -> Void = { p in
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .duckJobProgress, object: nil, userInfo: ["id": recordID, "p": p])
+            }
+        }
+
+        do {
+            guard let sourcePath = record.sourceFilePath, !sourcePath.isEmpty,
+                  FileManager.default.fileExists(atPath: sourcePath) else {
+                throw CompressionError.sourceGone
+            }
+            let inputURL = URL(fileURLWithPath: sourcePath)
+            jobs[index].fileURL = inputURL
+            let options = record.options
+            defer { try? FileManager.default.removeItem(at: inputURL) }
+
+            if record.kind == MediaKind.video {
+                jobs[index].phase = .compressing
+                record.inputBytes = FileManager.default.fileSize(at: inputURL)
+                let out = try await VideoCompressor.compress(
+                    inputURL: inputURL,
+                    options: options,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                let limit = Int64(Double(record.inputBytes) * 0.98)
+                if out.bytes >= record.inputBytes || out.bytes >= limit {
+                    record.statusRaw = JobStatus.skipped.rawValue
+                    record.finishedAt = Date()
+                    jobs[index].phase = .skipped
+                    try? FileManager.default.removeItem(at: out.url)
+                    saveContext()
+                    return
+                }
+                record.outputBytes = out.bytes
+                jobs[index].outputURL = out.url
+                jobs[index].outputBytes = out.bytes
+                await autoSaveIfEnabled(index: index)
+            } else {
+                jobs[index].phase = .compressing
+                let data = try Data(contentsOf: inputURL)
+                record.inputBytes = Int64(data.count)
+                jobs[index].progress = 0.5
+                let outData = try PhotoCompressor.compress(data: data, options: options)
+                let limit = Int64(Double(data.count) * 0.98)
+                if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
+                    record.statusRaw = JobStatus.skipped.rawValue
+                    record.finishedAt = Date()
+                    jobs[index].phase = .skipped
+                    saveContext()
+                    return
+                }
+                let ext = options.format == OutputFormat.hevc ? "heic" : "jpg"
+                let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + "." + ext)
+                try outData.write(to: outURL, options: .atomic)
+                record.outputBytes = Int64(outData.count)
+                jobs[index].outputURL = outURL
+                jobs[index].outputBytes = record.outputBytes
+                await autoSaveIfEnabled(index: index)
+            }
+
+            record.finishedAt = record.finishedAt ?? Date()
+            DuckLog.compress.info("任务完成: (record.filename) (record.inputBytes)->(record.outputBytes)")
+            saveContext()
+        } catch is CancellationError {
+            record.statusRaw = JobStatus.pending.rawValue
+            record.errorText = nil
+            jobs[index].phase = .canceled
+            saveContext()
+        } catch {
+            record.statusRaw = JobStatus.failed.rawValue
+            record.errorText = error.localizedDescription
+            DuckLog.compress.error("任务失败: (error.localizedDescription)")
+            record.finishedAt = Date()
+            jobs[index].phase = .failed
+            saveContext()
+        }
+    }
+}
+
+// MARK: - 辅助类型
+
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func cancel() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+
+    var isCanceled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+extension Notification.Name {
+    static let duckJobProgress = Notification.Name("duck.duckJobProgress")
+}
