@@ -391,12 +391,11 @@ final class QueueManager {
                 filename: record.filename,
                 creationDate: creationDate
             )
-                jobs[index].record.outputAssetLocalID = newID
-                try? FileManager.default.removeItem(at: url)
-                jobs[index].outputURL = nil
-                jobs[index].phase = .done
-                jobs[index].record.statusRaw = JobStatus.done.rawValue
-            }
+            jobs[index].record.outputAssetLocalID = newID
+            try? FileManager.default.removeItem(at: url)
+            jobs[index].outputURL = nil
+            jobs[index].phase = .done
+            jobs[index].record.statusRaw = JobStatus.done.rawValue
         } catch {
             if index < jobs.count {
                 jobs[index].record.errorText = "保存失败: " + error.localizedDescription
@@ -632,6 +631,7 @@ final class QueueManager {
         }
     }
 
+}
 // MARK: - 辅助类型
 
 final class CancelFlag: @unchecked Sendable {
