@@ -262,12 +262,12 @@ struct LibraryPickerView: View {
     private var displayAssets: [PHAsset] {
         var list = scannedAssets
         if sizeFilterBytes > 0 {
-            list = list.filter { (sizes[-e.localIdentifier] ?? 0) >= sizeFilterBytes }
+            list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
         if sort == .sizeDesc {
-            list.sort { (sizes[-e.localIdentifier] ?? -1) > (sizes[.localIdentifier] ?? -1) }
+            list.sort { a, b in (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1) }
         } else {
-            list.sort { (a, b) in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
+            list.sort { a, b in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
         }
         return list
     }
