@@ -117,13 +117,11 @@ struct HistoryView: View {
                                     } label: {
                                         Label("重选文件", systemImage: "folder.badge.plus")
                                     }
-                                    .tint(Duck.yellowDeep)
-                                }
                             }
+                    }
                 }
             }
         }
-        .listStyle(.insetGrouped)
     }
 
     private var avgText: String {
