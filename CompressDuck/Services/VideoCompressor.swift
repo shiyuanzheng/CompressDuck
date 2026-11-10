@@ -26,10 +26,16 @@ enum VideoCompressor {
     static func effectiveMaxHeight(tier: QualityTier, cap: ResolutionCap) -> Int {
         let a = tier.maxHeight
         let b = cap.maxHeight
-        if a == nil && b == nil { return Int.max }
-        if let a { return a }
-        if let b { return b }
-        return min(a ?? 0, b ?? 0)
+        switch (a, b) {
+        case (nil, nil):
+            return Int.max
+        case (let a?, nil):
+            return a
+        case (nil, let b?):
+            return b
+        case (let a?, let b?):
+            return min(a, b)
+        }
     }
 
     static func compress(
