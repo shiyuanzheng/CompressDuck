@@ -9,9 +9,9 @@ import UIKit
 enum QualityScore {
     static func score(original: Data, compressed: Data) -> Int? {
         guard let srcA = CGImageSourceCreateWithData(original as CFData, nil),
-              let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, thumbOpts()) else { return nil }
+              let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, thumbOpts() as CFDictionary) else { return nil }
         guard let srcB = CGImageSourceCreateWithData(compressed as CFData, nil),
-              let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, thumbOpts()) else { return nil }
+              let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, thumbOpts() as CFDictionary) else { return nil }
         guard let grayA = grayscale(cgA), let grayB = grayscale(cgB) else { return nil }
         let psnr = computePSNR(grayA, grayB)
         // PSNR → 0..100 线性映射（26dB≈65 分，50dB≈99 分）
