@@ -120,6 +120,7 @@ struct HistoryView: View {
                             }
                     }
                 }
+        .listStyle(.insetGrouped)
             }
         }
     }
