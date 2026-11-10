@@ -187,8 +187,6 @@ struct QueueView: View {
                 actions
             }
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemGroupedBackground)))
-            &
             .sheet(isPresented: $showCompare) {
                 QualityCompareView(
                     originalAsset: job.asset,
@@ -242,7 +240,7 @@ extension JobRow {
     @ViewBuilder
     var actions: some View {
         switch job.phase {
-        case .waiting, .preparing, .compressing:
+        case .waiting, .preparing, .downloading, .compressing:
             Button(action: onCancel) {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.tertiary)

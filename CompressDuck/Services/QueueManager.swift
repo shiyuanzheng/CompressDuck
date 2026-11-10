@@ -126,7 +126,7 @@ final class QueueManager {
         for r in records where r.status == .pending || r.status == .running {
             if jobs.contains(where: { j in j.id == r.id }) { continue }
             r.statusRaw = JobStatus.pending.rawValue
-            let job = Job(record: r)
+            var job = Job(record: r)
             if let sp = r.sourceFilePath, !sp.isEmpty {
                 job.fileURL = URL(fileURLWithPath: sp)
             }
@@ -169,7 +169,7 @@ final class QueueManager {
             while true {
                 if let idx = jobs.firstIndex(where: { j in j.phase == .waiting }) {
                     let isVideo = jobs[idx].record.kind == .video
-                    let canStart = isVideo ? (active == 0) : (active < photoConcurrency)
+                    let canStart = isVideo ? (active == 0) : (active < QueueManager.photoConcurrency)
                     if canStart {
                         jobs[idx].phase = .preparing
                         active += 1
@@ -492,8 +492,11 @@ final class QueueManager {
     }
 
     deinit {
-        if let observer = progressObserver {
-            NotificationCenter.default.removeObserver(observer)
+        let observer = progressObserver
+        Task { @MainActor in
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
         }
     }
 
