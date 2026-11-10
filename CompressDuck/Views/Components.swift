@@ -16,16 +16,6 @@ struct DuckPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// 与 DuckPrimaryButtonStyle 同款手感的通用按压样式
-struct SquishButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: configuration.isPressed)
-    }
-}
-
 struct ProgressRing: View {
     var progress: Double
     var lineWidth: CGFloat = 4

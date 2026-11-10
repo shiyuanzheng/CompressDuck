@@ -204,7 +204,7 @@ struct QueueView: View {
         }
     }
 
-extension QueueView.JobRow {
+extension JobRow {
     var statusLine: some View {
         Group {
             switch job.phase {

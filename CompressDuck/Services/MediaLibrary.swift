@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Photos
 import AVFoundation
 import ImageIO
