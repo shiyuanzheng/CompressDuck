@@ -313,6 +313,36 @@ final class QueueManager {
                     saveContext()
                     return
                 }
+                // 两遍目标体积（方向二）：目标模式下首遍偏差 >15% 时二次编码逼近
+                var finalOut = out
+                if let target = options.targetVideoBytes {
+                    let deviation = abs(Double(out.bytes - target)) / Double(target)
+                    if deviation > 0.15 {
+                        let adjustedBitrate = Int64(
+                            Double(options.videoBitrate(durationSeconds: nil))
+                                * Double(target) / Double(out.bytes)
+                        )
+                        let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
+                        DuckLog.compress.info("两遍编码: 首遍 \(out.bytes) 目标 \(target) 修正码率 \(clamped)")
+                        let second = try await VideoCompressor.exportCustom(
+                            inputURL: inputURL,
+                            codec: options.format == .hevc ? .hevc : .h264,
+                            maxDim: options.cap.maxHeight,
+                            targetVideoBitrate: clamped,
+                            includeAudio: options.audio == .keep,
+                            fpsCap: options.fps.value,
+                            shouldCancel: shouldCancel,
+                            onProgress: onProgress
+                        )
+                        if abs(Double(second.bytes - target)) < deviation {
+                            try? FileManager.default.removeItem(at: finalOut.url)
+                            finalOut = second
+                        } else {
+                            try? FileManager.default.removeItem(at: second.url)
+                        }
+                    }
+                }
+                let out = finalOut
                 record.outputBytes = out.bytes
                 jobs[index].outputURL = out.url
                 jobs[index].outputBytes = out.bytes
@@ -343,7 +373,7 @@ final class QueueManager {
             }
 
             record.finishedAt = record.finishedAt ?? Date()
-            DuckLog.compress.info("任务完成: (record.filename) (record.inputBytes)->(record.outputBytes)")
+            DuckLog.compress.info("任务完成: \(record.filename) \(record.inputBytes)->\(record.outputBytes)")
             saveContext()
         } catch is CancellationError {
             throw CancellationError()
@@ -663,7 +693,7 @@ final class QueueManager {
             }
 
             record.finishedAt = record.finishedAt ?? Date()
-            DuckLog.compress.info("任务完成: (record.filename) (record.inputBytes)->(record.outputBytes)")
+            DuckLog.compress.info("任务完成: \(record.filename) \(record.inputBytes)->\(record.outputBytes)")
             saveContext()
         } catch is CancellationError {
             record.statusRaw = JobStatus.pending.rawValue
@@ -673,7 +703,7 @@ final class QueueManager {
         } catch {
             record.statusRaw = JobStatus.failed.rawValue
             record.errorText = Fmt.failureDetail(error, kind: record.kind)
-            DuckLog.compress.error("任务失败: (error.localizedDescription)")
+            DuckLog.compress.error("任务失败: \(error.localizedDescription)")
             record.finishedAt = Date()
             jobs[index].phase = .failed
             saveContext()
