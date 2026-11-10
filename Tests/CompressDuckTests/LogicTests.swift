@@ -17,7 +17,7 @@ final class LogicTests: XCTestCase {
         )
         XCTAssertEqual(
             VideoCompressor.presetName(tier: .low, cap: .original, format: .hevc),
-            AVAssetExportPresetHEVC1280x720
+            AVAssetExportPresetHEVC1920x1080
         )
         XCTAssertEqual(
             VideoCompressor.presetName(tier: .high, cap: .uhd, format: .hevc),
