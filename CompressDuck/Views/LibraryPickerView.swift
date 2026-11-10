@@ -72,16 +72,7 @@ struct LibraryPickerView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if authStatus == .authorized || authStatus == .limited {
-                    content
-                } else if authStatus == .notDetermined {
-                    permissionView(isDenied: false)
-                } else {
-                    permissionView(isDenied: true)
-                }
-            }
+        NavigationStack { rootContent }
             .navigationTitle("选择素材")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -101,11 +92,6 @@ struct LibraryPickerView: View {
             ) { result in
                 handleImport(result)
             }
-            .sheet(isPresented: $showSetup) {
-                CompressionSetupView(items: allPicked) { items in
-                    onStart(items)
-                }
-            }
             .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
                 set: { if !$0 { importError = nil } }
@@ -114,6 +100,21 @@ struct LibraryPickerView: View {
             }, message: {
                 Text(importError ?? "")
             })
+            .sheet(isPresented: $showSetup) {
+                CompressionSetupView(items: allPicked) { items in
+                    onStart(items)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var rootContent: some View {
+        if authStatus == .authorized || authStatus == .limited {
+            content
+        } else if authStatus == .notDetermined {
+            permissionView(isDenied: false)
+        } else {
+            permissionView(isDenied: true)
         }
     }
 
