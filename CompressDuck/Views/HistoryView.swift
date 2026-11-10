@@ -205,6 +205,9 @@ struct RecordRow: View {
         switch record.status {
         case .done:
             Text("\(Fmt.bytes(record.inputBytes)) → \(Fmt.bytes(record.outputBytes))")
+            if let q = record.qualityScore {
+                Text(" · 画质 \(q) 分").font(.caption).foregroundStyle(.secondary)
+            }
         case .skipped:
             Text("已是最优，未改动")
         case .failed:

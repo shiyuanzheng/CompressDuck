@@ -367,6 +367,7 @@ final class QueueManager {
                 let outURL = FileManager.duckTemp.appending(path: name)
                 try outData.write(to: outURL, options: .atomic)
                 record.outputBytes = Int64(outData.count)
+                record.qualityScore = QualityScore.score(original: data, compressed: outData)
                 jobs[index].outputURL = outURL
                 jobs[index].outputBytes = record.outputBytes
                 await autoSaveIfEnabled(index: index)

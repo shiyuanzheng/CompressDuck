@@ -226,6 +226,10 @@ extension JobRow {
                 Text("保存到相册中…")
             case .done:
                 Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
+                if let q = job.record.qualityScore {
+                    Text("画质 \(q) 分")
+                        .foregroundStyle(q >= 90 ? Duck.green : (q >= 75 ? Duck.yellowDeep : Duck.orange))
+                }
             case .skipped:
                 Text("已经很小，未改动")
             case .failed:

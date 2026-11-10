@@ -24,6 +24,7 @@ final class CompressionRecord {
     var fpsRaw: String?
     var targetBytesRaw: Int64?
     var photoQualityRaw: Double?
+    var qualityScore: Int?
 
     init(assetLocalID: String, filename: String, kind: MediaKind, inputBytes: Int64, options: CompressionOptions, sourceFilePath: String? = nil) {
         self.id = UUID()
