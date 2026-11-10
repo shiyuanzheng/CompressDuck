@@ -91,6 +91,22 @@ open CompressDuck.xcodeproj
 
 ### 没有 Mac？用 GitHub 云端真编译
 
+### 在你的 iPhone 上测试（无 Mac）
+
+CI 已配置为每次推送自动产出**未签名 IPA**（Actions 页 → 最新运行 → Artifacts → `CompressDuck-ipa`）。装到手机的三种方式：
+
+**方式一：Sideloadly + 免费 Apple ID（推荐，Windows 可用）**
+1. 下载 IPA：本仓库 Actions → 最新绿色运行 → Artifacts → `CompressDuck-ipa`，解压得到 `CompressDuck-unsigned.ipa`
+2. 电脑安装 [Sideloadly](https://sideloadly.io)，连接 iPhone
+3. 把 IPA 拖进 Sideloadly，填你的普通 Apple ID → Start（自动用你的开发者证书签名）
+4. iPhone 上 设置 → 通用 → VPN与设备管理 → 信任你的 Apple ID 证书 → 打开 App
+
+注意：免费 Apple ID 签名 **7 天过期**（到期重签即可），最多同时 3 个自签 App；付费开发者账号（$99/年）则 1 年有效。
+
+**方式二：AltStore PAL / SideStore**（免电脑续签，需外区 Apple ID 下载 AltStore PAL 或同 Wi-Fi 电脑端 AltServer）
+
+**方式三：Xcode 真机运行**（有 Mac 时最完整：clone 仓库 → `xcodegen generate` → Xcode 选你的 iPhone → 自动签名 → ⌘R，免费账号也可真机调试 7 天）
+
 本工程自带 `.github/workflows/ios-build.yml`：推送到 GitHub 仓库（公开仓库免费，私有也有免费额度），Actions 会在 **macOS 15 + Xcode 16** 云跑机上执行 `xcodegen generate` → `xcodebuild build` → 单元测试，编译结果和报错行号会直接出现在 Actions 日志里。步骤：
 
 ```bash
