@@ -15,6 +15,7 @@ struct CompressDuckApp: App {
             fatalError("初始化本地存储失败: \(error)")
         }
         CleanupService.cleanLeftovers()
+        AlbumChangeWatcher.start()
         registerBackgroundCompress()
     }
 

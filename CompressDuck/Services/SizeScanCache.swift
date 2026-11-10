@@ -1,0 +1,82 @@
+import Foundation
+import Photos
+
+/// 文件大小扫描缓存（跨会话持久化）：
+/// 29000 素材的 PHAssetResource.fileSize KVC 全量扫描需要数分钟，
+/// VideoDuck 类产品"打开即用"的核心是把这个成本从"每次打开"变成"首次一次 + 增量维护"。
+/// 缓存键 = localIdentifier，值 = (size, filename, modToken)。
+/// modToken = 相册变更唯一标记（PHPhotoLibraryChangeObserver 递增），
+/// token 不变时整个会话零扫描；变更时只重扫新增/变更的素材。
+enum SizeScanCache {
+    private static let storeURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("duck_size_cache.json")
+    }()
+
+    struct Entry: Codable {
+        var size: Int64
+        var name: String
+    }
+
+    struct Store: Codable {
+        var modToken: Int64
+        var entries: [String: Entry]
+    }
+
+    // MARK: 读写
+
+    static func load() -> Store {
+        guard let data = try? Data(contentsOf: storeURL),
+              let store = try? JSONDecoder().decode(Store.self, from: data) else {
+            return Store(modToken: 0, entries: [:])
+        }
+        return store
+    }
+
+    static func save(_ store: Store) {
+        guard let data = try? JSONEncoder().encode(store) else { return }
+        try? data.write(to: storeURL, options: .atomic)
+    }
+
+    // MARK: 当前相册标记
+
+    /// 轻量代币：用"最近一次相册变化计数"。PHPhotoLibrary 没有公开计数器，
+    /// 用 changeObserver 收到的每次 insert/update/delete 都 +1 的本地计数即可；
+    /// 冷启动时对比缓存里的 token，一致=相册没变，直接复用。
+    static func currentToken() -> Int64 {
+        UserDefaults.standard.int(forKey: "duck.album.mod.token")
+    }
+
+    static func bumpToken() {
+        UserDefaults.standard.set(currentToken() + 1, forKey: "duck.album.mod.token")
+    }
+}
+
+/// 全局相册变更监听：任何增删改都让缓存失效（bump token）
+enum AlbumChangeWatcher {
+    private static var observer: (any NSObjectProtocol)?
+
+    static func start() {
+        guard observer == nil else { return }
+        observer = PHPhotoLibrary.shared().register(
+            PHPhotoLibraryChangeObserverProxy(onChange: {
+                SizeScanCache.bumpToken()
+            })
+        )
+    }
+}
+
+final class PHPhotoLibraryChangeObserverProxy: NSObject, PHPhotoLibraryChangeObserver {
+    private let onChange: () -> Void
+
+    init(onChange: @escaping () -> Void) {
+        self.onChange = onChange
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        DispatchQueue.main.async {
+            self.onChange()
+        }
+    }
+}

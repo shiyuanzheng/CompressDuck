@@ -178,9 +178,31 @@ struct SpaceInsightView: View {
             Task.detached {
                 var s: [String: Int64] = [:]
                 var n: [String: String] = [:]
+                let store = SizeScanCache.load()
+                let tokenOK = store.modToken == SizeScanCache.currentToken()
+                var need: [PHAsset] = []
                 for a in self.assets {
-                    s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
-                    n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
+                    if tokenOK, let e = store.entries[a.localIdentifier] {
+                        s[a.localIdentifier] = e.size
+                        n[a.localIdentifier] = e.name
+                    } else {
+                        need.append(a)
+                    }
+                }
+                if !need.isEmpty {
+                    for a in need {
+                        s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
+                        n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
+                    }
+                    var store = SizeScanCache.load()
+                    for a in need {
+                        store.entries[a.localIdentifier] = SizeScanCache.Entry(
+                            size: s[a.localIdentifier] ?? 0,
+                            name: n[a.localIdentifier] ?? Fmt.defaultAssetName(a)
+                        )
+                    }
+                    store.modToken = SizeScanCache.currentToken()
+                    SizeScanCache.save(store)
                 }
                 let finalS = s
                 let finalN = n

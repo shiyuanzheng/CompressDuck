@@ -235,6 +235,9 @@ struct LibraryPickerView: View {
             filter = kind
             sizeFilterBytes = 0
         }
+        // 切换类型后重新拉取该类型的素材（缓存已打底，切换是瞬时的）
+        selectedOrder.removeAll()
+        assets = MediaLibrary.fetchAssets(filter: kind)
     }
 
     /// 网格：3 列满贴（间距 1pt，与 VideoDuck 一致）；扫描未完成时已扫到的照样显示
@@ -405,15 +408,50 @@ struct LibraryPickerView: View {
     }
 
     /// 大小扫描：后台线程分批（每 40 个）回传，网格与筛选渐进更新，不再卡死主线程
+    /// 大小扫描：持久缓存优先。
+    /// 相册标记未变 → 直接复用缓存，零扫描（VideoDuck"打开即用"的关键）；
+    /// 标记变了 → 先用缓存打底，只重扫缓存里没有的素材，扫完写回缓存。
     private func scanSizes() {
         let snapshot = assets
         sizeScanDone = false
         scanProgress = 0
+
+        let store = SizeScanCache.load()
+        let cachedTokenMatch = store.modToken == SizeScanCache.currentToken()
+        var cached = store.entries
+
+        // 先用缓存打底（同步，瞬时）
+        if !cached.isEmpty {
+            var bootS: [String: Int64] = [:]
+            var bootN: [String: String] = [:]
+            for a in snapshot {
+                if let e = cached[a.localIdentifier] {
+                    bootS[a.localIdentifier] = e.size
+                    bootN[a.localIdentifier] = e.name
+                }
+            }
+            sizes.merge(bootS) { _, new in new }
+            names.merge(bootN) { _, new in new }
+        }
+
+        // 需要实扫的素材：缓存缺失，或相册标记变了（缓存整体不可信）
+        let stale = cachedTokenMatch
+        let needScan = snapshot.filter { a in
+            if !stale { return false }
+            return cached[a.localIdentifier] == nil
+        }
+
+        if needScan.isEmpty {
+            sizeScanDone = true
+            scanProgress = 1
+            return
+        }
+
         Task.detached {
             var s: [String: Int64] = [:]
             var n: [String: String] = [:]
-            let total = max(1, snapshot.count)
-            for (i, a) in snapshot.enumerated() {
+            let total = max(1, needScan.count)
+            for (i, a) in needScan.enumerated() {
                 s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
                 n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
                 if (i + 1) % 40 == 0 || i + 1 == total {
@@ -427,6 +465,16 @@ struct LibraryPickerView: View {
                     }
                 }
             }
+            // 写回缓存（合并到旧缓存上，更新 token）
+            var store = SizeScanCache.load()
+            for a in needScan {
+                store.entries[a.localIdentifier] = SizeScanCache.Entry(
+                    size: s[a.localIdentifier] ?? 0,
+                    name: n[a.localIdentifier] ?? Fmt.defaultAssetName(a)
+                )
+            }
+            store.modToken = SizeScanCache.currentToken()
+            SizeScanCache.save(store)
             await MainActor.run {
                 self.sizeScanDone = true
             }
