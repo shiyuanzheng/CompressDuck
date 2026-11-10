@@ -591,7 +591,11 @@ final class QueueManager {
 
     private func notifyCompletionIfUseful() {
         guard allFinished else { return }
-        guard UIApplication.shared.applicationState != .active else { return }
+        if UIApplication.shared.applicationState == .active {
+            // 前台：触感 + 音效反馈
+            DuckFeedback.success()
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = "压缩完成 🦆"
         content.body = "本次腾出 \(Fmt.bytes(freedThisSession))，回来看看结果"

@@ -38,6 +38,9 @@ struct LibraryPickerView: View {
     @State private var importError: String?
     @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
     @State private var showSortMenu = false
+    @State private var previewItem: PickedItem?
+    @State private var previewItemSet = false
+    @State private var shareSelected = false
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
     private var scannedAssets: [PHAsset] {
@@ -101,6 +104,16 @@ struct LibraryPickerView: View {
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items, options in
                     onStart(items, options)
+                }
+            }
+            .sheet(isPresented: $previewItemSet, onDismiss: { previewItem = nil }) {
+                if let item = previewItem {
+                    AssetPreviewView(item: item)
+                }
+            }
+            .sheet(isPresented: $shareSelected) {
+                if !allPicked.isEmpty {
+                    MediaShareSheet(items: allPicked)
                 }
             }
     }
@@ -349,10 +362,35 @@ struct LibraryPickerView: View {
     private var bottomBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
+                Button {
+                    if let first = allPicked.first {
+                        previewItem = first
+                        previewItemSet = true
+                    }
+                } label: {
+                    Image(systemName: "play.circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Duck.ink)
+                }
+                .buttonStyle(SquishButtonStyle())
+                .disabled(allPicked.isEmpty)
+                .opacity(allPicked.isEmpty ? 0.4 : 1)
+                .accessibilityLabel("预览第一个选中项")
                 Text(bottomSummary)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.ink)
                 Spacer()
+                Button {
+                    shareSelected = true
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Duck.ink)
+                }
+                .buttonStyle(SquishButtonStyle())
+                .disabled(allPicked.isEmpty)
+                .opacity(allPicked.isEmpty ? 0.4 : 1)
+                .accessibilityLabel("分享选中项")
                 Button {
                     showSetup = true
                 } label: {

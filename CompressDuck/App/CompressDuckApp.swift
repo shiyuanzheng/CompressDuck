@@ -31,6 +31,7 @@ struct CompressDuckApp: App {
                     QueueManager.sharedMain = queue
                     queue.modelContext = container.mainContext
                     queue.resumePendingIfEnabled()
+                    ReviewPrompt.maybeRequest(context: container.mainContext)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
