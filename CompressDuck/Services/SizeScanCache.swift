@@ -45,7 +45,8 @@ enum SizeScanCache {
     /// 用 changeObserver 收到的每次 insert/update/delete 都 +1 的本地计数即可；
     /// 冷启动时对比缓存里的 token，一致=相册没变，直接复用。
     static func currentToken() -> Int64 {
-        UserDefaults.standard.int(forKey: "duck.album.mod.token")
+        let n = UserDefaults.standard.object(forKey: "duck.album.mod.token") as? Int64
+        return n ?? 0
     }
 
     static func bumpToken() {
@@ -55,11 +56,8 @@ enum SizeScanCache {
 
 /// 全局相册变更监听：任何增删改都让缓存失效（bump token）
 enum AlbumChangeWatcher {
-    private static var observer: (any NSObjectProtocol)?
-
     static func start() {
-        guard observer == nil else { return }
-        observer = PHPhotoLibrary.shared().register(
+        PHPhotoLibrary.shared().register(
             PHPhotoLibraryChangeObserverProxy(onChange: {
                 SizeScanCache.bumpToken()
             })
