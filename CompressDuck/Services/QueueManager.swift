@@ -492,10 +492,11 @@ final class QueueManager {
     }
 
     deinit {
+        let center = NotificationCenter.default
         let observer = progressObserver
         Task { @MainActor in
             if let observer {
-                NotificationCenter.default.removeObserver(observer)
+                center.removeObserver(observer)
             }
         }
     }

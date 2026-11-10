@@ -193,7 +193,12 @@ struct QueueView: View {
                     originalFileURL: job.fileURL,
                     compressedURL: job.outputURL ?? URL(fileURLWithPath: "")
                 )
-            } {
+            }
+            .confirmationDialog(
+                "替换原片？",
+                isPresented: $confirmReplace,
+                titleVisibility: .visible
+            ) {
                 Button("保存压缩件并删除原片", role: .destructive) { onReplace() }
                 Button("取消", role: .cancel) {}
             } message: {
