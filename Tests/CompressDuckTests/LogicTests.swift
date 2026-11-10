@@ -98,14 +98,8 @@ final class LogicTests: XCTestCase {
         XCTAssertGreaterThan(high, med)
         XCTAssertGreaterThan(med, low)
     }
-
     func testEstimateTargetMode() {
-        let low = CompressionOptions.estimate(items: items, options: CompressionOptions(tier: .low, cap: .original, format: .hevc))
-        XCTAssertGreaterThan(high, med)
-        XCTAssertGreaterThan(med, low)
-    }
 
-    func testEstimateTargetMode() {
         let items: [PickedItem] = [
             PickedItem(id: "v", kind: .video, size: 500_000_000, filename: "v.mov", asset: nil, fileURL: nil, duration: 30)
         ]
