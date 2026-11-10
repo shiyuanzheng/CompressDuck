@@ -39,7 +39,11 @@ final class LogicTests: XCTestCase {
             AVAssetExportPreset1920x1080
         )
         XCTAssertEqual(
-            VideoCompressor.presetName(tier: .low, cap: .f480, format: .h264),
+            VideoCompressor.presetName(tier: .low, cap: .original, format: .h264),
+            AVAssetExportPreset1280x720
+        )
+        XCTAssertEqual(
+            VideoCompressor.presetName(tier: .low, cap: .f480, format: .h264), // eff=480 → 640x480 分支
             AVAssetExportPreset640x480
         )
     }
@@ -73,9 +77,10 @@ final class LogicTests: XCTestCase {
         o.targetVideoBytes = 25 * 1024 * 1024
         let withAudio = o.videoBitrate(durationSeconds: 60)
         let audioBits = 128_000.0 * 60.0
-        let expected = Int64(25 * 1024 * 1024 * 8.0 * 0.98 - audioBits)
+        let raw = Int64(25 * 1024 * 1024 * 8.0 * 0.98 - audioBits)
+        let expected = min(raw, 120_000_000)  // 实现里上限钳到 120Mbps
         XCTAssertEqual(withAudio, expected)
-        XCTAssertEqual(o.videoBitrate(durationSeconds: nil), Int64(25 * 1024 * 1024 * 8.0 * 0.98))
+        XCTAssertEqual(o.videoBitrate(durationSeconds: nil), min(Int64(25 * 1024 * 1024 * 8.0 * 0.98), 120_000_000))
     }
 
     func testVideoBitrateClamp() {
