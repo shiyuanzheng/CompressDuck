@@ -29,16 +29,23 @@ enum MediaLibrary {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         opts.wantsIncrementalChangeDetails = false
-        if filter == MediaKind.video {
-            return PHAsset.fetchAssets(with: PHAssetMediaType.video, options: opts).objects()
+        let mediaTypes: [PHAssetMediaType] = {
+            if filter == MediaKind.video {
+                return [PHAssetMediaType.video]
+            }
+            if filter == MediaKind.photo {
+                return [PHAssetMediaType.image]
+            }
+            return [PHAssetMediaType.video, PHAssetMediaType.image]
+        }()
+        var assets: [PHAsset] = []
+        for mediaType in mediaTypes {
+            let fetchResult = PHAsset.fetchAssets(with: mediaType, options: opts)
+            fetchResult.enumerateObjects { asset, _, _ in
+                assets.append(asset)
+            }
         }
-        if filter == MediaKind.photo {
-            return PHAsset.fetchAssets(with: PHAssetMediaType.image, options: opts).objects()
-        }
-        let vids = PHAsset.fetchAssets(with: PHAssetMediaType.video, options: opts).objects()
-        let pics = PHAsset.fetchAssets(with: PHAssetMediaType.image, options: opts).objects()
-        let all = vids + pics
-        return all.sorted { a, b in
+        return assets.sorted { a, b in
             (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
         }
     }
@@ -127,11 +134,9 @@ enum MediaLibrary {
                 for: resource,
                 options: options,
                 dataReceivedHandler: { chunk in buffer.append(chunk) },
-                completionHandler: { dataMaybe, error in
-                    if let error {
-                        cont.resume(throwing: error)
-                    } else if let dataMaybe {
-                        cont.resume(returning: dataMaybe)
+                completionHandler: { err in
+                    if let err {
+                        cont.resume(throwing: err)
                     } else if !buffer.isEmpty {
                         cont.resume(returning: buffer)
                     } else {

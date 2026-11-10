@@ -106,14 +106,14 @@ struct LibraryPickerView: View {
                     onStart(items)
                 }
             }
-            .alert("导入失败", isPresented: .init(
+            .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
                 set: { if !$0 { importError = nil } }
-            ) {
+            ), actions: {
                 Button("好的", role: .cancel) {}
-            } message: {
+            }, message: {
                 Text(importError ?? "")
-            }
+            })
         }
     }
 
