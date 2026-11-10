@@ -36,6 +36,7 @@ struct LibraryPickerView: View {
     @State private var showSetup = false
     @State private var showFileImporter = false
     @State private var importError: String?
+    @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
     @State private var showSortMenu = false
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
@@ -172,19 +173,22 @@ struct LibraryPickerView: View {
             Spacer()
 
             Menu {
-                Picker("排序", selection: $sort) {
-                    ForEach(SortOrder.allCases) { o in
-                        Text(o.title).tag(o)
-                    }
-                }
-            } label: {
-                glassIcon(systemName: "arrow.up.arrow.down", label: "排序")
-            }
-
-            Menu {
                 Picker("大小", selection: $sizeFilterBytes) {
                     ForEach(sizeOptions()) { opt in
                         Text(opt.label).tag(opt.bytes)
+                    }
+                }
+                Divider()
+                Button {
+                    selectAllFiltered()
+                } label: {
+                    Label("全选当前筛选结果", systemImage: "checkmark.circle")
+                }
+                if !selectedOrder.isEmpty {
+                    Button(role: .destructive) {
+                        selectedOrder.removeAll()
+                    } label: {
+                        Label("取消全部选择", systemImage: "xmark.circle")
                     }
                 }
             } label: {
@@ -248,7 +252,8 @@ struct LibraryPickerView: View {
                         asset: asset,
                         size: sizes[asset.localIdentifier],
                         index: selectedIndex(asset),
-                        isSelected: selectedSet.contains(asset.localIdentifier)
+                        isSelected: selectedSet.contains(asset.localIdentifier),
+                        compressMark: compressMarks[asset.localIdentifier]?.savedPercent
                     ) {
                         toggle(asset)
                     }
@@ -393,6 +398,7 @@ struct LibraryPickerView: View {
         guard authStatus == .authorized || authStatus == .limited else { return }
         if assets.isEmpty {
             assets = MediaLibrary.fetchAssets(filter: filter)
+            compressMarks = SizeScanCache.loadMarks()
             scanSizes()
         }
     }
@@ -484,6 +490,12 @@ struct LibraryPickerView: View {
             SizeOption(id: 3, label: "大于 100MB", bytes: 100 * mb),
             SizeOption(id: 4, label: "大于 250MB", bytes: 250 * mb)
         ]
+    }
+
+    private func selectAllFiltered() {
+        for asset in displayAssets where !selectedSet.contains(asset.localIdentifier) {
+            selectedOrder.append(asset.localIdentifier)
+        }
     }
 
     private func toggle(_ asset: PHAsset) {

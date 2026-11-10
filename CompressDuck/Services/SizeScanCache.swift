@@ -78,3 +78,36 @@ final class PHPhotoLibraryChangeObserverProxy: NSObject, PHPhotoLibraryChangeObs
         }
     }
 }
+
+extension SizeScanCache {
+    /// 压缩历史标记（VideoDuck 的 -76% 角标）：
+    /// 压缩件入库后记录 savedPercent，缩略图角标据此显示"已压过、省多少"
+    struct CompressMark: Codable {
+        var savedPercent: Double
+        var date: Date
+    }
+
+    static func loadMarks() -> [String: CompressMark] {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = dir.appendingPathComponent("duck_compress_marks.json")
+        guard let data = try? Data(contentsOf: url),
+              let marks = try? JSONDecoder().decode([String: CompressMark].self, from: data) else {
+            return [:]
+        }
+        return marks
+    }
+
+    static func saveMarks(_ marks: [String: CompressMark]) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = dir.appendingPathComponent("duck_compress_marks.json")
+        if let data = try? JSONEncoder().encode(marks) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func markCompressed(assetLocalID: String, savedPercent: Double) {
+        var marks = loadMarks()
+        marks[assetLocalID] = CompressMark(savedPercent: savedPercent, date: Date())
+        saveMarks(marks)
+    }
+}

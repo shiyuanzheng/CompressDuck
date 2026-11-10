@@ -1,14 +1,14 @@
 import SwiftUI
 import Photos
 
-/// 素材网格单元格（对齐 VideoDuck）：满贴正方形缩略图，方图不裁人、景图裁中心
-/// —— 缩略图按"目标宽=格宽、高=格宽"的方形像素请求，PHImageManager 已按此尺寸
-///    输出，cell 内 scaledToFill 不会产生二次裁切变形；竖图不会只剩半张脸。
+/// 素材网格单元格（对齐 VideoDuck）：
+/// 满贴正方形缩略图 + 右下大小/时长角标 + 左上"-X%"已压缩角标 + 选中黄框右上✓
 struct AssetCell: View {
     let asset: PHAsset
     let size: Int64?
     let index: Int?
     let isSelected: Bool
+    let compressMark: Double?
     let onTap: () -> Void
 
     @State private var image: UIImage?
@@ -22,7 +22,12 @@ struct AssetCell: View {
                 baseImage
                     .frame(width: gridSide, height: gridSide)
                     .clipped()
-                sizeBadge
+                HStack(alignment: .bottom) {
+                    compressBadge
+                    Spacer()
+                    durationBadge
+                    sizeBadge
+                }
                 selectionOverlay
             }
             .contentShape(Rectangle())
@@ -46,18 +51,43 @@ struct AssetCell: View {
         }
     }
 
-    private var sizeBadge: some View {
-        Group {
-            if let size, size > 0 {
-                Text(Fmt.bytesShort(size))
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-            }
+    /// 左上：已压缩标记（VideoDuck 的 -76% 紫角标）
+    @ViewBuilder
+    private var compressBadge: some View {
+        if let mark = compressMark, mark > 0.05 {
+            Text("-\(Int(mark * 100))%")
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color(red: 0.42, green: 0.25, blue: 0.9)))
         }
-        .padding(7)
+    }
+
+    /// 左下：视频时长
+    @ViewBuilder
+    private var durationBadge: some View {
+        if asset.mediaType == .video && asset.duration > 0.5 {
+            Text(Fmt.durationShort(asset.duration))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+        }
+    }
+
+    /// 右下：文件大小
+    @ViewBuilder
+    private var sizeBadge: some View {
+        if let size, size > 0 {
+            Text(Fmt.bytesShort(size))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+        }
     }
 
     @ViewBuilder

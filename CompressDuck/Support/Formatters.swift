@@ -82,3 +82,15 @@ extension Fmt {
         return base
     }
 }
+
+extension Fmt {
+    /// 视频时长角标（VideoDuck 式）：0:47 / 1:02:33
+    static func durationShort(_ t: TimeInterval) -> String {
+        let s = Int(t.rounded())
+        guard s >= 0 else { return "" }
+        if s >= 3600 {
+            return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+        }
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}

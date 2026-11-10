@@ -396,6 +396,13 @@ final class QueueManager {
             jobs[index].outputURL = nil
             jobs[index].phase = .done
             jobs[index].record.statusRaw = JobStatus.done.rawValue
+            // 记录压缩标记（选择器角标：-X%）
+            if !record.assetLocalID.isEmpty, record.inputBytes > 0 {
+                let saved = Double(record.inputBytes - record.outputBytes) / Double(record.inputBytes)
+                if saved > 0 {
+                    SizeScanCache.markCompressed(assetLocalID: record.assetLocalID, savedPercent: saved)
+                }
+            }
         } catch {
             if index < jobs.count {
                 jobs[index].record.errorText = "保存失败: " + error.localizedDescription
