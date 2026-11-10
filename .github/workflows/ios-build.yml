@@ -46,3 +46,28 @@ jobs:
             test 2>&1 | tee test.log | grep -c "" >/dev/null || true
           grep -E " error: |Test Suite|failed" test.log | grep -v "0 failures" | sort -u | head -60 || true
           grep -q "TEST FAILED\|BUILD FAILED" test.log && exit 1 || true
+
+      - name: Build unsigned device IPA
+        run: |
+          xcodebuild \
+            -project CompressDuck.xcodeproj \
+            -scheme CompressDuck \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath devicebuild \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee device.log | grep -c "" >/dev/null || true
+          grep -E " error: " device.log | sort -u | head -40 || true
+          grep -q "BUILD FAILED" device.log && exit 1 || true
+          mkdir -p Payload
+          cp -r devicebuild/Build/Products/Release-iphoneos/CompressDuck.app Payload/
+          zip -qry CompressDuck-unsigned.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CompressDuck-ipa
+          path: CompressDuck-unsigned.ipa
+          retention-days: 30
