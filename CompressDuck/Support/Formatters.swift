@@ -32,3 +32,53 @@ enum Fmt {
         return "\(kind) \(f.string(from: d))"
     }
 }
+
+extension Fmt {
+    /// 短格式大小（视频角标用）：KB/MB/GB 一位小数以内
+    static func bytesShort(_ n: Int64) -> String {
+        let b = max(0, n)
+        if b >= 1_000_000_000 {
+            let v = Double(b) / 1_000_000_000
+            return v >= 10 ? String(format: "%.0f GB", v) : String(format: "%.1f GB", v)
+        }
+        if b >= 1_000_000 {
+            let v = Double(b) / 1_000_000
+            return v >= 10 ? String(format: "%.0f MB", v) : String(format: "%.1f MB", v)
+        }
+        if b >= 1_000 {
+            let v = Double(b) / 1_000
+            return v >= 10 ? String(format: "%.0f KB", v) : String(format: "%.1f KB", v)
+        }
+        return "\(b) B"
+    }
+}
+
+extension Fmt {
+    /// 失败原因的用户可读描述（问题14：给出具体说明与建议）
+    static func failureDetail(_ error: Error, kind: MediaKind) -> String {
+        let base = error.localizedDescription
+        let ns = (error as NSError)
+        switch ns.domain {
+        case NSCocoaErrorDomain where ns.code == 256:
+            return "读取源文件失败，文件可能已损坏，建议重新选择"
+        case "AVFoundationErrorDomain":
+            if ns.code == -11828 {
+                return "视频编码格式不受支持，无法压缩"
+            }
+            if ns.code == -11800 {
+                return "压缩过程中发生内部错误，建议重试一次"
+            }
+        case "PHPhotosErrorDomain":
+            return "相册访问出错（错误码 \(ns.code)），请检查照片是否在 iCloud 且可下载"
+        default:
+            break
+        }
+        if base.contains("iCloud") || base.contains("network") {
+            return "原片在 iCloud 上，下载失败，请检查网络后重试"
+        }
+        if kind == .video && base.contains("preset") {
+            return "当前分辨率上限不受支持，试试改用 H.264 或降低分辨率"
+        }
+        return base
+    }
+}

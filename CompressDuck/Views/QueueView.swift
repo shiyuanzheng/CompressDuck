@@ -12,6 +12,9 @@ struct QueueView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     summaryCard
+                    if let group = queue.batchSummary {
+                        batchInfoCard(group)
+                    }
                     ForEach(queue.jobs) { job in
                         JobRow(
                             job: job,
@@ -27,7 +30,7 @@ struct QueueView: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Duck.paper.ignoresSafeArea())
             .navigationTitle(queue.allFinished ? "压缩完成" : "压缩中")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -389,5 +392,24 @@ struct QualityCompareView: View {
                 compressedImage = img
             }
         }
+    }
+}
+
+// MARK: - 批次信息卡（单/多 × 视频/图片/混合）
+
+extension QueueView {
+    @ViewBuilder
+    func batchInfoCard(_ group: QueueManager.BatchSummary) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: group.videos > 0 && group.photos > 0 ? "square.stack.3d.up" : (group.videos > 0 ? "video.fill" : "photo.fill"))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Duck.yellowDeep)
+            Text("\(group.countLabel) · \(group.kindLabel)\(group.sourceLabel)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Duck.ink)
+            Spacer()
+        }
+        .padding(12)
+        .duckCard(cornerRadius: 12)
     }
 }

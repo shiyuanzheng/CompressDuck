@@ -48,7 +48,7 @@ final class QueueManager {
         }
 
         var isTerminal: Bool {
-            !isBusy && phase != .canceled
+            phase == .done || phase == .skipped || phase == .failed
         }
     }
 
@@ -66,6 +66,37 @@ final class QueueManager {
 
     var allFinished: Bool {
         !jobs.isEmpty && jobs.allSatisfy { job in job.isTerminal }
+    }
+
+    /// 批次摘要（问题16：区分单/多文件与视频/图片/混合）
+    struct BatchSummary {
+        let count: Int
+        let videos: Int
+        let photos: Int
+        let fromFiles: Int
+        var kindLabel: String {
+            if videos > 0 && photos > 0 { return "混合" }
+            if videos > 0 { return "视频" }
+            return "图片"
+        }
+        var countLabel: String {
+            count == 1 ? "单个文件" : "(count) 个文件"
+        }
+        var sourceLabel: String {
+            fromFiles > 0 ? " · (fromFiles) 个来自文件" : ""
+        }
+    }
+
+    var batchSummary: BatchSummary? {
+        guard !jobs.isEmpty else { return nil }
+        let done = jobs.filter { -e.isTerminal }
+        let target = done.isEmpty ? jobs : done
+        return BatchSummary(
+            count: target.count,
+            videos: target.filter { -e.record.kind == .video }.count,
+            photos: target.filter { -e.record.kind == .photo }.count,
+            fromFiles: target.filter { -e.record.sourceFilePath != nil }.count
+        )
     }
 
     var freedThisSession: Int64 {
@@ -123,9 +154,12 @@ final class QueueManager {
     // MARK: 入队与续压
 
     func enqueue(records: [CompressionRecord]) {
+        // 防重复：同一素材（assetLocalID 或源文件路径）不允许重复入队（防连点）
         for r in records where r.status == .pending || r.status == .running {
-            if jobs.contains(where: { j in j.id == r.id }) { continue }
-            r.statusRaw = JobStatus.pending.rawValue
+            let duplicate = jobs.contains { j in
+                j.record.assetLocalID == r.assetLocalID && j.record.sourceFilePath == r.sourceFilePath
+            }
+            if duplicate { continue }
             var job = Job(record: r)
             if let sp = r.sourceFilePath, !sp.isEmpty {
                 job.fileURL = URL(fileURLWithPath: sp)
@@ -253,7 +287,7 @@ final class QueueManager {
                 record.inputBytes = Int64(data.count)
                 jobs[index].progress = 0.5
                 let outData = try PhotoCompressor.compress(data: data, options: options)
-                let limit = Int64(Double(data.count) * 0.98)
+                let limit = Int64(Double(data.count) * 0.90)
                 if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
@@ -281,7 +315,7 @@ final class QueueManager {
             saveContext()
         } catch {
             record.statusRaw = JobStatus.failed.rawValue
-            record.errorText = error.localizedDescription
+            record.errorText = Fmt.failureDetail(error, kind: record.kind)
             DuckLog.compress.error("任务失败: (error.localizedDescription)")
             record.finishedAt = Date()
             jobs[index].phase = .failed
@@ -333,6 +367,7 @@ final class QueueManager {
             : defaults.bool(forKey: SettingsKeys.autoSave)
         if !auto {
             jobs[index].phase = .done
+            jobs[index].record.statusRaw = JobStatus.done.rawValue
             return
         }
         await saveJob(index: index)
@@ -355,11 +390,13 @@ final class QueueManager {
                 try? FileManager.default.removeItem(at: url)
                 jobs[index].outputURL = nil
                 jobs[index].phase = .done
+                jobs[index].record.statusRaw = JobStatus.done.rawValue
             }
         } catch {
             if index < jobs.count {
                 jobs[index].record.errorText = "保存失败: " + error.localizedDescription
-                jobs[index].phase = .done
+                jobs[index].phase = .failed
+                jobs[index].record.statusRaw = JobStatus.failed.rawValue
             }
         }
         saveContext()
@@ -552,7 +589,7 @@ final class QueueManager {
                 record.inputBytes = Int64(data.count)
                 jobs[index].progress = 0.5
                 let outData = try PhotoCompressor.compress(data: data, options: options)
-                let limit = Int64(Double(data.count) * 0.98)
+                let limit = Int64(Double(data.count) * 0.90)
                 if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
@@ -579,7 +616,7 @@ final class QueueManager {
             saveContext()
         } catch {
             record.statusRaw = JobStatus.failed.rawValue
-            record.errorText = error.localizedDescription
+            record.errorText = Fmt.failureDetail(error, kind: record.kind)
             DuckLog.compress.error("任务失败: (error.localizedDescription)")
             record.finishedAt = Date()
             jobs[index].phase = .failed

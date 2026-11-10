@@ -2,18 +2,19 @@ import SwiftUI
 import Photos
 import UniformTypeIdentifiers
 
+/// 素材选择器（VideoDuck 式）：液态玻璃顶栏、按类型/大小筛选、按时间/大小排序、文件导入
 struct LibraryPickerView: View {
     var onStart: ([PickedItem]) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     private enum SortOrder: String, CaseIterable, Identifiable {
+        case timeDesc
         case sizeDesc
-        case dateDesc
         var id: String { rawValue }
         var title: String {
-            if self == .sizeDesc { return "占用最大" }
-            return "最新优先"
+            if self == .sizeDesc { return "文件大小" }
+            return "时间"
         }
     }
 
@@ -26,17 +27,22 @@ struct LibraryPickerView: View {
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var filter: MediaKind?
     @State private var sort: SortOrder = .sizeDesc
-    @State private var sizeFilterIndex = 0
+    @State private var sizeFilterBytes: Int64 = 0
     @State private var assets: [PHAsset] = []
-    @State private var sortedAssets: [PHAsset] = []
     @State private var sizes: [String: Int64] = [:]
     @State private var names: [String: String] = [:]
+    @State private var scanProgress: Double = 0
+    @State private var sizeScanDone = false
     @State private var selectedOrder: [String] = []
     @State private var pickedFiles: [PickedItem] = []
     @State private var showSetup = false
     @State private var showFileImporter = false
     @State private var importError: String?
-    @State private var sizeScanDone = false
+    @State private var showSortMenu = false
+
+    private var scannedAssets: [PHAsset] {
+        assets.filter { sizes[$0.localIdentifier] != nil }
+    }
 
     private var selectedSet: Set<String> {
         Set(selectedOrder)
@@ -64,22 +70,13 @@ struct LibraryPickerView: View {
     }
 
     private var pickedTotal: Int64 {
-        picked.reduce(Int64(0)) { acc, p in acc + p.size }
-    }
-
-    private var filesTotal: Int64 {
-        pickedFiles.reduce(Int64(0)) { acc, p in acc + p.size }
+        allPicked.reduce(Int64(0)) { acc, p in acc + p.size }
     }
 
     var body: some View {
         NavigationStack { rootContent }
-            .navigationTitle("选择素材")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
+            .toolbar { toolbarContent }
             .task { await prepare() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 authStatus = MediaLibrary.authStatus
@@ -118,51 +115,62 @@ struct LibraryPickerView: View {
         }
     }
 
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button {
+                cleanupAndDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .accessibilityLabel("关闭")
+        }
+    }
+
+    // MARK: 主内容（VideoDuck 式玻璃顶栏 + 满贴网格 + 底部操作条）
+
     private var content: some View {
         VStack(spacing: 0) {
-            filterBar
-            sizeBar
+            glassHeader
             if !pickedFiles.isEmpty {
                 fileSection
             }
-            if sortedAssets.isEmpty {
+            if displayAssets.isEmpty {
                 emptyView
             } else {
-                ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 108), spacing: 2)],
-                        spacing: 2
-                    ) {
-                        ForEach(sortedAssets, id: \.localIdentifier) { asset in
-                            AssetCell(
-                                asset: asset,
-                                size: sizes[asset.localIdentifier],
-                                index: selectedIndex(asset),
-                                isSelected: selectedSet.contains(asset.localIdentifier)
-                            ) {
-                                toggle(asset)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 2)
-                    .padding(.bottom, 90)
-                }
+                grid
             }
         }
+        .background(Duck.paper.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { bottomBar }
     }
 
-    private var filterBar: some View {
-        HStack(spacing: 8) {
-            Picker("类型", selection: $filter) {
-                Text("全部").tag(MediaKind?.none)
-                Text("视频").tag(MediaKind?.some(.video))
-                Text("照片").tag(MediaKind?.some(.photo))
+    /// 顶栏：类型胶囊 + 排序菜单 + 大小筛选菜单 + 文件导入（玻璃质感大按钮）
+    private var glassHeader: some View {
+        HStack(spacing: 12) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) {
+                    filter = nil
+                    sizeFilterBytes = 0
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Text(headerTitle)
+                        .font(.system(.body, design: .rounded).weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                }
+                .foregroundStyle(Duck.ink)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(Capsule().fill(Duck.surface).glassEffect(.regular.interactive()))
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 210)
+            .buttonStyle(SquishButtonStyle())
+            .contextMenu { typeMenuItems }
+
             Spacer()
+
             Menu {
                 Picker("排序", selection: $sort) {
                     ForEach(SortOrder.allCases) { o in
@@ -170,52 +178,94 @@ struct LibraryPickerView: View {
                     }
                 }
             } label: {
-                Image(systemName: "arrow.up.arrow.down")
+                glassIcon(systemName: "arrow.up.arrow.down", label: "排序")
             }
+
+            Menu {
+                Picker("大小", selection: $sizeFilterBytes) {
+                    ForEach(sizeOptions()) { opt in
+                        Text(opt.label).tag(opt.bytes)
+                    }
+                }
+            } label: {
+                glassIcon(systemName: "line.3.horizontal.decrease.circle", label: "大小筛选", highlight: sizeFilterBytes > 0)
+            }
+
             Button {
                 showFileImporter = true
             } label: {
-                Image(systemName: "folder")
+                glassIcon(systemName: "folder", label: "从文件导入", highlight: !pickedFiles.isEmpty)
             }
-            .accessibilityLabel("从文件导入")
+            .buttonStyle(SquishButtonStyle())
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .onChange(of: filter) { _, _ in
-            sizeFilterIndex = 0
-            reload()
-        }
-        .onChange(of: sort) { _, _ in resort() }
     }
 
-    private var sizeBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(sizeOptions()) { opt in
-                    Button {
-                        sizeFilterIndex = opt.id
-                        resort()
-                    } label: {
-                        Text(opt.label)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(
-                                    sizeFilterIndex == opt.id
-                                        ? Color.accentColor
-                                        : Color(.tertiarySystemFill)
-                                )
-                            )
-                            .foregroundStyle(sizeFilterIndex == opt.id ? Color.black : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
+    private var headerTitle: String {
+        let count = assets.count
+        let kindName: String
+        switch filter {
+        case .video: kindName = "视频"
+        case .photo: kindName = "照片"
+        case nil: kindName = "文件"
         }
-        .padding(.bottom, 6)
+        return "\(count) 个\(kindName)"
+    }
+
+    private func glassIcon(systemName: String, label: String, highlight: Bool = false) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(highlight ? Duck.yellowDeep : Duck.ink)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Duck.surface).glassEffect(.regular.interactive()))
+            .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private var typeMenuItems: some View {
+        Button("全部") { switchKind(nil) }
+        Button("视频") { switchKind(.video) }
+        Button("照片") { switchKind(.photo) }
+    }
+
+    private func switchKind(_ kind: MediaKind?) {
+        withAnimation(.snappy(duration: 0.25)) {
+            filter = kind
+            sizeFilterBytes = 0
+        }
+    }
+
+    /// 网格：满贴、无边距（3 列）；扫描未完成时已扫到的照样显示
+    private var grid: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
+                ForEach(displayAssets, id: \.localIdentifier) { asset in
+                    AssetCell(
+                        asset: asset,
+                        size: sizes[asset.localIdentifier],
+                        index: selectedIndex(asset),
+                        isSelected: selectedSet.contains(asset.localIdentifier)
+                    ) {
+                        toggle(asset)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 已扫描 + 通过筛选 + 排序后的素材
+    private var displayAssets: [PHAsset] {
+        var list = scannedAssets
+        if sizeFilterBytes > 0 {
+            list = list.filter { (sizes[$0.localIdentifier] ?? 0) >= sizeFilterBytes }
+        }
+        if sort == .sizeDesc {
+            list.sort { (sizes[$0.localIdentifier] ?? -1) > (sizes[$1.localIdentifier] ?? -1) }
+        } else {
+            list.sort { (a, b) in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
+        }
+        return list
     }
 
     private var fileSection: some View {
@@ -223,88 +273,110 @@ struct LibraryPickerView: View {
             ForEach(pickedFiles) { f in
                 HStack(spacing: 10) {
                     Image(systemName: f.kind == .video ? "video.fill" : "photo")
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 22)
+                        .foregroundStyle(Duck.yellowDeep)
+                        .frame(width: 24)
                     Text(f.filename)
                         .font(.subheadline)
                         .lineLimit(1)
                     Spacer()
                     Text(Fmt.bytes(f.size))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                     Button {
                         removeFile(id: f.id)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
                             .foregroundStyle(.tertiary)
                     }
                 }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemGroupedBackground)))
+        .padding(12)
+        .duckCard()
         .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.top, 6)
     }
 
     private var emptyView: some View {
         VStack(spacing: 10) {
             Text("🦆")
                 .font(.system(size: 52))
-            Text("这里空空如也")
+            Text(sizeFilterBytes > 0 ? "没有符合大小筛选的素材" : "这里空空如也")
                 .font(.headline)
-            Text(sizeFilterIndex > 0 ? "没有符合大小筛选的素材，试试放宽条件" : "相册里没有符合条件的素材")
+            Text(sizeFilterBytes > 0 ? "试试放宽条件" : "相册里没有符合条件的素材")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 320)
     }
 
-    private func permissionView(isDenied: Bool) -> some View {
+    private var permissionView: some View {
         VStack(spacing: 16) {
             Text("🦆")
                 .font(.system(size: 56))
-            Text(isDenied ? "没有相册权限" : "需要访问你的相册")
+            Text("需要访问你的相册")
                 .font(.title3.weight(.semibold))
             Text("压缩鸭需要读取相册来选择要压缩的视频和照片，所有处理都在本机完成。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func permissionView(isDenied: Bool) -> some View {
+        VStack(spacing: 16) {
+            permissionView
             if isDenied {
                 Button("去系统设置授权") { openSettings() }
                     .buttonStyle(.borderedProminent)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// 底部操作条：统计 + 大号下一步按钮（未选中时按钮禁用并显示引导文案）
     private var bottomBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("已选 \(allPicked.count) 项 · 共 \(Fmt.bytes(pickedTotal + filesTotal))")
-                    .font(.subheadline.weight(.semibold))
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "tray.full")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Duck.yellowDeep)
+                Text(bottomSummary)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Duck.ink)
                 if !sizeScanDone {
-                    Text("正在统计文件大小…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text("统计中 \(Int(scanProgress * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                 }
+                Spacer()
+                Button {
+                    showSetup = true
+                } label: {
+                    Label("下一步", systemImage: "arrow.down.circle.fill")
+                        .font(.system(.body, design: .rounded).weight(.bold))
+                        .foregroundStyle(allPicked.isEmpty ? Duck.muted : Duck.ink)
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 14)
+                        .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.yellow))
+                }
+                .buttonStyle(SquishButtonStyle())
+                .disabled(allPicked.isEmpty)
             }
-            Spacer()
-            Button {
-                showSetup = true
-            } label: {
-                Text("下一步")
-                    .font(.headline)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(allPicked.isEmpty)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .background(.ultraThinMaterial)
+    }
+
+    private var bottomSummary: String {
+        if allPicked.isEmpty {
+            return sizeScanDone ? "未选择素材" : "正在扫描文件大小…"
+        }
+        return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }
 
     // MARK: 数据
@@ -320,87 +392,66 @@ struct LibraryPickerView: View {
         guard authStatus == .authorized || authStatus == .limited else { return }
         if assets.isEmpty {
             assets = MediaLibrary.fetchAssets(filter: filter)
-            resort()
             scanSizes()
         }
     }
 
-    private func reload() {
-        selectedOrder.removeAll()
-        assets = MediaLibrary.fetchAssets(filter: filter)
-        resort()
+    /// 大小扫描：后台线程分批（每 40 个）回传，网格与筛选渐进更新，不再卡死主线程
+    private func scanSizes() {
+        let snapshot = assets
+        sizeScanDone = false
+        scanProgress = 0
+        Task.detached {
+            var s: [String: Int64] = [:]
+            var n: [String: String] = [:]
+            let total = max(1, snapshot.count)
+            for (i, a) in snapshot.enumerated() {
+                s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
+                n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
+                if (i + 1) % 40 == 0 || i + 1 == total {
+                    let batchS = s
+                    let batchN = n
+                    let progress = Double(i + 1) / Double(total)
+                    await MainActor.run {
+                        self.sizes.merge(batchS) { _, new in new }
+                        self.names.merge(batchN) { _, new in new }
+                        self.scanProgress = progress
+                    }
+                }
+            }
+            await MainActor.run {
+                self.sizeScanDone = true
+            }
+        }
     }
 
     private func sizeOptions() -> [SizeOption] {
         let mb: Int64 = 1024 * 1024
-        let gb: Int64 = 1024 * mb
         if filter == MediaKind.video {
             return [
-                SizeOption(id: 0, label: "大小不限", bytes: 0),
-                SizeOption(id: 1, label: "≥100MB", bytes: 100 * mb),
-                SizeOption(id: 2, label: "≥500MB", bytes: 500 * mb),
-                SizeOption(id: 3, label: "≥1GB", bytes: gb)
+                SizeOption(id: 0, label: "全部大小", bytes: 0),
+                SizeOption(id: 1, label: "大于 50MB", bytes: 50 * mb),
+                SizeOption(id: 2, label: "大于 100MB", bytes: 100 * mb),
+                SizeOption(id: 3, label: "大于 250MB", bytes: 250 * mb),
+                SizeOption(id: 4, label: "大于 500MB", bytes: 500 * mb)
             ]
         }
         if filter == MediaKind.photo {
             return [
-                SizeOption(id: 0, label: "大小不限", bytes: 0),
-                SizeOption(id: 1, label: "≥1MB", bytes: mb),
-                SizeOption(id: 2, label: "≥5MB", bytes: 5 * mb),
-                SizeOption(id: 3, label: "≥10MB", bytes: 10 * mb)
+                SizeOption(id: 0, label: "全部大小", bytes: 0),
+                SizeOption(id: 1, label: "大于 1MB", bytes: mb),
+                SizeOption(id: 2, label: "大于 5MB", bytes: 5 * mb),
+                SizeOption(id: 3, label: "大于 10MB", bytes: 10 * mb),
+                SizeOption(id: 4, label: "大于 50MB", bytes: 50 * mb)
             ]
         }
         return [
-            SizeOption(id: 0, label: "大小不限", bytes: 0),
-            SizeOption(id: 1, label: "≥10MB", bytes: 10 * mb),
-            SizeOption(id: 2, label: "≥100MB", bytes: 100 * mb),
-            SizeOption(id: 3, label: "≥500MB", bytes: 500 * mb)
+            SizeOption(id: 0, label: "全部大小", bytes: 0),
+            SizeOption(id: 1, label: "大于 10MB", bytes: 10 * mb),
+            SizeOption(id: 2, label: "大于 50MB", bytes: 50 * mb),
+            SizeOption(id: 3, label: "大于 100MB", bytes: 100 * mb),
+            SizeOption(id: 4, label: "大于 250MB", bytes: 250 * mb)
         ]
-    }
-
-    private func currentSizeThreshold() -> Int64 {
-        let opts = sizeOptions()
-        let idx = min(max(0, sizeFilterIndex), opts.count - 1)
-        return opts[idx].bytes
-    }
-
-    private func resort() {
-        let threshold = currentSizeThreshold()
-        var list = assets
-        if threshold > 0 {
-            list = assets.filter { a in
-                (sizes[a.localIdentifier] ?? 0) >= threshold
-            }
-        }
-        if sort == .dateDesc {
-            sortedAssets = list.sorted { a, b in
-                (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
-            }
-        } else {
-            sortedAssets = list.sorted { a, b in
-                (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1)
-            }
-        }
-    }
-
-    private func scanSizes() {
-        let snapshot = assets
-        Task.detached {
-            var s: [String: Int64] = [:]
-            var n: [String: String] = [:]
-            for a in snapshot {
-                s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
-                n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
-            }
-            let finalS = s
-            let finalN = n
-            await MainActor.run {
-                self.sizes.merge(finalS) { _, new in new }
-                self.names.merge(finalN) { _, new in new }
-                self.sizeScanDone = true
-                self.resort()
-            }
-        }
     }
 
     private func toggle(_ asset: PHAsset) {
@@ -424,6 +475,15 @@ struct LibraryPickerView: View {
         }
     }
 
+    private func cleanupAndDismiss() {
+        for f in pickedFiles {
+            if let url = f.fileURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        dismiss()
+    }
+
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -436,7 +496,7 @@ struct LibraryPickerView: View {
                 }
                 do {
                     let item = try MediaLibrary.importFile(from: url)
-                    if !pickedFiles.contains(where: { f in f.id == item.id }) {
+                    if !pickedFiles.contains(where: { f in f.filename == item.filename && f.size == item.size }) {
                         pickedFiles.append(item)
                     }
                 } catch {
