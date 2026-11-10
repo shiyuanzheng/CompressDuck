@@ -237,9 +237,6 @@ struct HomeView: View {
 
     // MARK: 首页任务入口（问题11：任务未完成时首页可重新进入队列页）
 
-    private var pendingRecords: [CompressionRecord] {
-        records.filter { r in r.status == .pending || r.status == .running }
-    }
 
     private var activeTaskCard: some View {
         Group {
