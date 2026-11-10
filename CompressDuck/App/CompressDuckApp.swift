@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import BackgroundTasks
+import UIKit
 
 @main
 struct CompressDuckApp: App {
@@ -22,6 +23,9 @@ struct CompressDuckApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    QueueManager.memoryPressure = true
+                }
                 .environment(queue)
                 .task {
                     QueueManager.sharedMain = queue

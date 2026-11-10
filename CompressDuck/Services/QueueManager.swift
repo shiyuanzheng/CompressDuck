@@ -32,6 +32,7 @@ final class QueueManager {
         var outputURL: URL?
         var savedLocalID: String?
         var cancelFlag: CancelFlag?
+        var retryAttempt: Int?
         var outputBytes: Int64
 
         init(record: CompressionRecord) {
@@ -204,7 +205,7 @@ final class QueueManager {
             while true {
                 if let idx = jobs.firstIndex(where: { j in j.phase == .waiting }) {
                     let isVideo = jobs[idx].record.kind == .video
-                    let canStart = isVideo ? (active == 0) : (active < QueueManager.photoConcurrency)
+                    let canStart = isVideo ? (active == 0) : (active < QueueManager.currentPhotoConcurrency)
                     if canStart {
                         jobs[idx].phase = .preparing
                         active += 1
@@ -226,9 +227,43 @@ final class QueueManager {
         isRunning = false
     }
 
-    // MARK: 单个任务执行
+    // MARK: 单个任务执行（含瞬时错误自动重试一次）
 
     private func runJob(index: Int) async {
+        do {
+            try await runJobOnce(index: index)
+        } catch is CancellationError {
+            jobs[index].record.statusRaw = JobStatus.pending.rawValue
+            jobs[index].record.errorText = nil
+            jobs[index].phase = .canceled
+            saveContext()
+        } catch {
+            // 瞬时错误自动重试一次（iCloud 抖动等）；第二次失败才标记失败
+            jobs[index].retryAttempt = (jobs[index].retryAttempt ?? 0) + 1
+            if jobs[index].retryAttempt == 1, retryable(error) {
+                DuckLog.compress.info("瞬时错误，自动重试: \(error.localizedDescription)")
+                jobs[index].phase = .waiting
+                jobs[index].progress = 0
+                saveContext()
+                return
+            }
+            jobs[index].record.statusRaw = JobStatus.failed.rawValue
+            jobs[index].record.errorText = Fmt.failureDetail(error, kind: jobs[index].record.kind)
+            jobs[index].record.finishedAt = Date()
+            jobs[index].phase = .failed
+            saveContext()
+        }
+    }
+
+    private func retryable(_ error: Error) -> Bool {
+        let ns = error as NSError
+        // iCloud/网络类错误可重试；编码不支持、文件不存在等结构性错误不重试
+        if ns.domain == "PHPhotosErrorDomain" { return true }
+        if ns.domain == NSURLErrorDomain { return true }
+        return false
+    }
+
+    private func runJobOnce(index: Int) async throws {
         guard index < jobs.count else { return }
         let record = jobs[index].record
         if let sp = record.sourceFilePath, !sp.isEmpty {
@@ -236,6 +271,7 @@ final class QueueManager {
         }
         jobs[index].phase = .preparing
         record.statusRaw = JobStatus.running.rawValue
+        saveContext()
         saveContext()
 
         let flag = CancelFlag()
@@ -310,17 +346,9 @@ final class QueueManager {
             DuckLog.compress.info("任务完成: (record.filename) (record.inputBytes)->(record.outputBytes)")
             saveContext()
         } catch is CancellationError {
-            record.statusRaw = JobStatus.pending.rawValue
-            record.errorText = nil
-            jobs[index].phase = .canceled
-            saveContext()
+            throw CancellationError()
         } catch {
-            record.statusRaw = JobStatus.failed.rawValue
-            record.errorText = Fmt.failureDetail(error, kind: record.kind)
-            DuckLog.compress.error("任务失败: (error.localizedDescription)")
-            record.finishedAt = Date()
-            jobs[index].phase = .failed
-            saveContext()
+            throw error
         }
     }
 
@@ -500,6 +528,20 @@ final class QueueManager {
     // MARK: 后台保活与完成通知
 
     static let photoConcurrency = 4
+
+    /// 内存压力自适应：收到警告时照片并发降到 2（方向一稳定性）
+    static var currentPhotoConcurrency: Int {
+        if memoryPressure { return 2 }
+        return photoConcurrency
+    }
+
+    static var memoryPressure = false {
+        didSet {
+            if memoryPressure != oldValue {
+                DuckLog.compress.info("内存压力: \(memoryPressure)")
+            }
+        }
+    }
 
     private var bgTaskID: UIBackgroundTaskIdentifier = .invalid
 
