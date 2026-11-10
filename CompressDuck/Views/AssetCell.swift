@@ -1,7 +1,9 @@
 import SwiftUI
 import Photos
 
-/// 素材网格单元格（参考 VideoDuck）：无边距满贴缩略图 + 大小角标 + 选中态右上角✓
+/// 素材网格单元格（对齐 VideoDuck）：满贴正方形缩略图，方图不裁人、景图裁中心
+/// —— 缩略图按"目标宽=格宽、高=格宽"的方形像素请求，PHImageManager 已按此尺寸
+///    输出，cell 内 scaledToFill 不会产生二次裁切变形；竖图不会只剩半张脸。
 struct AssetCell: View {
     let asset: PHAsset
     let size: Int64?
@@ -12,16 +14,17 @@ struct AssetCell: View {
     @State private var image: UIImage?
     @State private var loadedKey: String = ""
 
+    private let gridSide: CGFloat = 130
+
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .bottomTrailing) {
                 baseImage
+                    .frame(width: gridSide, height: gridSide)
+                    .clipped()
                 sizeBadge
                 selectionOverlay
             }
-            .aspectRatio(1, contentMode: .fill)
-            .frame(maxWidth: .infinity)
-            .clipped()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -37,7 +40,8 @@ struct AssetCell: View {
                     .scaledToFill()
             } else {
                 Image(systemName: asset.mediaType == .video ? "video.fill" : "photo")
-                    .foregroundStyle(.white.opacity(0.8))
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white.opacity(0.75))
             }
         }
     }
@@ -53,19 +57,19 @@ struct AssetCell: View {
                     .background(Capsule().fill(Color.black.opacity(0.55)))
             }
         }
-        .padding(8)
+        .padding(7)
     }
 
     @ViewBuilder
     private var selectionOverlay: some View {
         if isSelected {
             ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: 3)
                     .strokeBorder(Duck.yellow, lineWidth: 4)
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(Duck.yellow)
-                    .background(Circle().fill(Color.black.opacity(0.35)))
+                    .shadow(color: .black.opacity(0.4), radius: 2)
                     .padding(6)
             }
         }
@@ -76,7 +80,9 @@ struct AssetCell: View {
         guard loadedKey != key else { return }
         loadedKey = key
         image = nil
-        MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 480, height: 480)) { img in
+        let scale = UIScreen.main.scale
+        let side = Int(gridSide * scale)
+        MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: side, height: side)) { img in
             Task { @MainActor in
                 if loadedKey == key, let img {
                     image = img

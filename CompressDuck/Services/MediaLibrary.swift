@@ -73,11 +73,13 @@ enum MediaLibrary {
 
     // MARK: 缩略图
 
-    @discardableResult
+    
     static func thumbnail(asset: PHAsset, pixelSize: CGSize, completion: @escaping (UIImage?) -> Void) -> PHImageRequestID {
         let opts = PHImageRequestOptions()
-        opts.deliveryMode = .opportunistic
-        opts.isNetworkAccessAllowed = true
+        opts.deliveryMode = .highQualityFormat
+        opts.resizeMode = .fast
+        opts.isSynchronous = false
+        opts.isNetworkAccessAllowed = false
         return imageManager.requestImage(
             for: asset,
             targetSize: pixelSize,

@@ -237,10 +237,10 @@ struct LibraryPickerView: View {
         }
     }
 
-    /// 网格：满贴、无边距（3 列）；扫描未完成时已扫到的照样显示
+    /// 网格：3 列满贴（间距 1pt，与 VideoDuck 一致）；扫描未完成时已扫到的照样显示
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1)], spacing: 1) {
                 ForEach(displayAssets, id: \.localIdentifier) { asset in
                     AssetCell(
                         asset: asset,
@@ -252,9 +252,9 @@ struct LibraryPickerView: View {
                     }
                 }
             }
+            .padding(.horizontal, 1)
         }
     }
-
     /// 已扫描 + 通过筛选 + 排序后的素材
     private var displayAssets: [PHAsset] {
         var list = scannedAssets
@@ -337,30 +337,34 @@ struct LibraryPickerView: View {
         }
     }
 
-    /// 底部操作条：统计 + 大号下一步按钮（未选中时按钮禁用并显示引导文案）
+    /// 底部操作条：左侧单行状态（扫描时显示细进度条，完成后显示统计），右侧大按钮
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "tray.full")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Duck.yellowDeep)
-                Text(bottomSummary)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Duck.ink)
-                if !sizeScanDone {
-                    Text("统计中 \(Int(scanProgress * 100))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Duck.muted)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(bottomSummary)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Duck.ink)
+                    if !sizeScanDone {
+                        ProgressView(value: max(0.02, scanProgress))
+                            .tint(Duck.yellowDeep)
+                            .frame(width: 130)
+                    }
                 }
                 Spacer()
                 Button {
                     showSetup = true
                 } label: {
-                    Label("下一步", systemImage: "arrow.down.circle.fill")
-                        .font(.system(.body, design: .rounded).weight(.bold))
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 17, weight: .bold))
+                        Text("下一步")
+                            .font(.system(.body, design: .rounded).weight(.bold))
+                            .fixedSize()
+                    }
                         .foregroundStyle(allPicked.isEmpty ? Duck.muted : Duck.ink)
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 14)
+                        .padding(.horizontal, 26)
+                        .padding(.vertical, 13)
                         .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.yellow))
                 }
                 .buttonStyle(SquishButtonStyle())
@@ -375,7 +379,10 @@ struct LibraryPickerView: View {
 
     private var bottomSummary: String {
         if allPicked.isEmpty {
-            return sizeScanDone ? "已扫描 \(assets.count) 项，点选要压缩的素材" : "正在扫描文件大小…"
+            if sizeScanDone {
+                return assets.count > 0 ? "共 \(assets.count) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
+            }
+            return "正在整理素材…"
         }
         return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }
