@@ -56,10 +56,12 @@ struct CompressRecentVideosIntent: AppIntent {
     }
 }
 
+
+/// Siri 短语入口（AppShortcutsProvider 要求 appShortcuts 为 nonisolated 且不可变）
 struct CompressDuckShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: CompressRecentVideosIntent,
+            intent: CompressRecentVideosIntent(),
             phrases: [
                 "用\(.applicationName)压缩最近的视频",
                 "在\(.applicationName)里压缩视频"
