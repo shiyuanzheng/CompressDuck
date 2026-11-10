@@ -110,10 +110,8 @@ struct LibraryPickerView: View {
                 Text(importError ?? "")
             }
             .sheet(isPresented: $showSetup) {
-                if !allPicked.isEmpty {
-                    CompressionSetupView(items: allPicked) { items in
-                        onStart(items)
-                    }
+                CompressionSetupView(items: allPicked) { items in
+                    onStart(items)
                 }
             }
         }

@@ -36,7 +36,8 @@ enum MediaLibrary {
         }
         let vids = PHAsset.fetchAssets(with: .video, options: opts).objects()
         let pics = PHAsset.fetchAssets(with: .image, options: opts).objects()
-        return (vids + pics).sorted { a, b in
+        let all = vids + pics
+        return all.sorted { a, b in
             (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
         }
     }
@@ -59,7 +60,7 @@ enum MediaLibrary {
     }
 
     static func lookupAsset(id: String) -> PHAsset? {
-        PHObject.localIdentifiers([id]).compactMap { obj in obj as? PHAsset }.first
+        PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
     // MARK: 缩略图
@@ -125,11 +126,11 @@ enum MediaLibrary {
                 for: resource,
                 options: options,
                 dataReceivedHandler: { chunk in buffer.append(chunk) },
-                completionHandler: { data, error in
+                completionHandler: { dataMaybe, error in
                     if let error {
                         cont.resume(throwing: error)
-                    } else if let data {
-                        cont.resume(returning: data)
+                    } else if let dataMaybe {
+                        cont.resume(returning: dataMaybe)
                     } else if !buffer.isEmpty {
                         cont.resume(returning: buffer)
                     } else {
@@ -175,7 +176,7 @@ enum MediaLibrary {
         let imageExts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tiff", "tif", "bmp", "dng"]
         if videoExts.contains(ext) { return .video }
         if imageExts.contains(ext) { return .photo }
-        if let type = try? url.resourceValues(forKeys: .contentTypeKey).contentType {
+        if let type = UTType(filenameExtension: ext) {
             if type.conforms(to: .movie) || type.conforms(to: .video) { return .video }
             if type.conforms(to: .image) { return .photo }
         }
