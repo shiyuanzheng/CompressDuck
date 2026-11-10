@@ -4,6 +4,9 @@ import Charts
 
 struct HistoryView: View {
     @Environment(\.modelContext) private var modelContext
+    @State private var retryRecord: CompressionRecord?
+    @State private var showRetryImporter = false
+    @State private var retryError: String?
     @Query(sort: \CompressionRecord.createdAt, order: .reverse)
     private var records: [CompressionRecord]
 
@@ -18,6 +21,24 @@ struct HistoryView: View {
             }
             .navigationTitle("历史记录")
             .background(Color(.systemGroupedBackground))
+            .onChange(of: retryRecord) { _, rec in
+                if rec != nil { showRetryImporter = true }
+            }
+            .fileImporter(
+                isPresented: $showRetryImporter,
+                allowedContentTypes: [.movie, .video, .image],
+                allowsMultipleSelection: false
+            ) { result in
+                handleRetryImport(result)
+            }
+            .alert("重选失败", isPresented: Binding(
+                get: { retryError != nil },
+                set: { if !$0 { retryError = nil } }
+            ), actions: {
+                Button("好的", role: .cancel) {}
+            }, message: {
+                Text(retryError ?? "")
+            })
         }
     }
 
@@ -90,8 +111,15 @@ struct HistoryView: View {
                                 } label: {
                                     Label("删除", systemImage: "trash")
                                 }
+                                if r.status == .failed {
+                                    Button {
+                                        retryRecord = r
+                                    } label: {
+                                        Label("重选文件", systemImage: "folder.badge.plus")
+                                    }
+                                    .tint(Duck.yellowDeep)
+                                }
                             }
-                    }
                 }
             }
         }
@@ -206,6 +234,38 @@ struct RecordRow: View {
             TagBadge("待处理", Duck.orange)
         case .running:
             TagBadge("处理中", Duck.orange)
+        }
+    }
+}
+
+    // MARK: 重选文件（中断恢复：failed 且 sourceGone 的记录）
+
+    private func handleRetryImport(_ result: Result<[URL], Error>) {
+        guard let record = retryRecord else { return }
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            do {
+                let item = try MediaLibrary.importFile(from: url)
+                // 更新记录指向新文件，重新入队
+                record.sourceFilePath = item.fileURL?.path
+                record.inputBytes = item.size
+                record.statusRaw = JobStatus.pending.rawValue
+                record.errorText = nil
+                try? modelContext.save()
+                QueueManager.sharedMain?.enqueue(records: [record])
+                retryRecord = nil
+            } catch {
+                retryError = error.localizedDescription
+            }
+        case .failure(let error):
+            retryError = error.localizedDescription
         }
     }
 }
