@@ -48,6 +48,10 @@ struct LibraryPickerView: View {
     @State private var previewItem: PickedItem?
     @State private var previewItemSet = false
     @State private var selectLimitReached = false
+    @State private var displayCache: [PHAsset]?
+    @State private var cachedKey: String = ""
+    @State private var renderCount = 120
+    @State private var scanVersion = 0
     @State private var shareSelected = false
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
@@ -286,6 +290,7 @@ struct LibraryPickerView: View {
             filter = kind
             sizeFilterBytes = 0
         }
+        renderCount = 120
         // 切换类型后重新拉取该类型的素材（缓存已打底，切换是瞬时的）
         selectedOrder.removeAll()
         assets = MediaLibrary.fetchAssets(filter: kind)
@@ -295,7 +300,7 @@ struct LibraryPickerView: View {
     private var grid: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1)], spacing: 1) {
-                ForEach(displayAssets, id: \.localIdentifier) { asset in
+                ForEach(displayAssets.prefix(renderCount), id: \.localIdentifier) { asset in
                     AssetCell(
                         asset: asset,
                         size: sizes[asset.localIdentifier],
@@ -306,14 +311,27 @@ struct LibraryPickerView: View {
                         toggle(asset)
                     }
                 }
+                if renderCount < displayAssets.count {
+                    Color.clear
+                        .frame(height: 1)
+                        .onAppear {
+                            renderCount += 120
+                        }
+                }
             }
             .padding(.horizontal, 1)
+            .onChange(of: sort) { _, _ in renderCount = 120 }
+            .onChange(of: sizeFilterBytes) { _, _ in renderCount = 120 }
         }
     }
-    /// 通过筛选 + 排序后的素材。
-    /// 默认按时间排序（零依赖，打开即显示）；大小排序仅在扫描进行到该素材后生效。
+    /// 通过筛选 + 排序后的素材（缓存版：仅在输入变化时重算，body 不再每帧排序 2.9 万条）
     private var displayAssets: [PHAsset] {
-        var list = scannedAssets
+        let scanVersion = self.scanVersion
+        let cacheKey = sort.rawValue + "|\(sizeFilterBytes)|\(scanVersion)|\(filter.map { $0.rawValue } ?? "all")"
+        if let cached = displayCache, cachedKey == cacheKey {
+            return cached
+        }
+        var list = assets
         if sizeFilterBytes > 0 {
             list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
@@ -326,6 +344,10 @@ struct LibraryPickerView: View {
             list.sort { a, b in (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1) }
         case .sizeAsc:
             list.sort { a, b in (sizes[a.localIdentifier] ?? .max) < (sizes[b.localIdentifier] ?? .max) }
+        }
+        DispatchQueue.main.async {
+            self.displayCache = list
+            self.cachedKey = cacheKey
         }
         return list
     }
@@ -506,6 +528,7 @@ struct LibraryPickerView: View {
             }
             sizes.merge(bootS) { _, new in new }
             names.merge(bootN) { _, new in new }
+            scanVersion += 1
         }
 
         // 需要实扫的：缓存缺失，或相册标记变了（缓存整体不可信）
@@ -518,9 +541,22 @@ struct LibraryPickerView: View {
         Task.detached {
             var s: [String: Int64] = [:]
             var n: [String: String] = [:]
+            var sinceFlush = 0
             for a in needScan {
                 s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
                 n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
+                sinceFlush += 1
+                // 渐进回传：每 500 条刷新一次 UI（而不是全部扫完才回传）
+                if sinceFlush >= 500 {
+                    let batchS = s
+                    let batchN = n
+                    sinceFlush = 0
+                    await MainActor.run {
+                        self.sizes.merge(batchS) { _, new in new }
+                        self.names.merge(batchN) { _, new in new }
+                        self.scanVersion += 1
+                    }
+                }
             }
             // 写回缓存（合并到旧缓存上，更新 token）
             var store = SizeScanCache.load()
@@ -537,6 +573,7 @@ struct LibraryPickerView: View {
             await MainActor.run {
                 self.sizes.merge(finalS) { _, new in new }
                 self.names.merge(finalN) { _, new in new }
+                self.scanVersion += 1
             }
         }
     }
