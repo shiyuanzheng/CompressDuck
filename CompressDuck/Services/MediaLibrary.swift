@@ -28,14 +28,15 @@ enum MediaLibrary {
     static func fetchAssets(filter: MediaKind?) -> [PHAsset] {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.wantsIncrementalChangeDetails = false
         if filter == MediaKind.video {
-            return PHAsset.fetchAssets(with: .video, options: opts).objects()
+            return PHAsset.fetchAssets(with: PHAssetMediaType.video, options: opts).objects()
         }
         if filter == MediaKind.photo {
-            return PHAsset.fetchAssets(with: .image, options: opts).objects()
+            return PHAsset.fetchAssets(with: PHAssetMediaType.image, options: opts).objects()
         }
-        let vids = PHAsset.fetchAssets(with: .video, options: opts).objects()
-        let pics = PHAsset.fetchAssets(with: .image, options: opts).objects()
+        let vids = PHAsset.fetchAssets(with: PHAssetMediaType.video, options: opts).objects()
+        let pics = PHAsset.fetchAssets(with: PHAssetMediaType.image, options: opts).objects()
         let all = vids + pics
         return all.sorted { a, b in
             (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)

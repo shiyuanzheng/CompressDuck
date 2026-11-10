@@ -101,18 +101,18 @@ struct LibraryPickerView: View {
             ) { result in
                 handleImport(result)
             }
-            .alert("导入失败", isPresented: .init(
-                get: { importError != nil },
-                set: { if !$0 { importError = nil } }
-            )) {
-                Button("好的", role: .cancel) {}
-            } message: {
-                Text(importError ?? "")
-            }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items in
                     onStart(items)
                 }
+            }
+            .alert("导入失败", isPresented: .init(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            ) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(importError ?? "")
             }
         }
     }
