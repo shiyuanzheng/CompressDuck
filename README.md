@@ -142,7 +142,7 @@ CI 上 `CODE_SIGNING_ALLOWED=NO` 跳过签名（模拟器构建无需开发者�
 - BGProcessingTask 在模拟器上不会触发，续压行为需真机验证；后台时长由系统决定。
 - 照片缩放路径会拍平 HDR 增益图；保持原始分辨率路径不受影响。
 - 大批量（数万张）场景未做 PHPhotoLibrary 变更监听，选择器打开时重新拉取。
-- 未做 iPad 适配；权限文案已提供英文 InfoPlist.strings；单元测试覆盖纯逻辑，**真机编译验证仍需在 Mac 上进行**。
+- 未做 iPad 适配；权限文案已提供英文 InfoPlist.strings；单元测试覆盖纯逻辑，真机编译验证已通过 GitHub Actions macOS 云跑机完成（build + XCTest 全绿，见 .github/workflows/ios-build.yml）。
 - App 图标为占位图（原图像生成服务不可用），可在 Assets 里替换正式图标。
 
 ## 隐私
