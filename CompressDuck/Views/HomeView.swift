@@ -61,17 +61,17 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $showPicker) {
-            LibraryPickerView { picked in
-                startCompression(picked: picked)
+            LibraryPickerView { picked, options in
+                startCompression(picked: picked, options: options)
             }
         }
         .fullScreenCover(isPresented: $showQueue) {
             QueueView(onFinish: { showQueue = false })
         }
         .sheet(isPresented: $showInsight) {
-            SpaceInsightView { items in
+            SpaceInsightView { items, options in
                 showInsight = false
-                startCompression(picked: items)
+                startCompression(picked: items, options: options)
             }
         }
     }
@@ -268,15 +268,8 @@ struct HomeView: View {
             }
         }
     }
-    private func startCompression(picked: [PickedItem]) {
+    private func startCompression(picked: [PickedItem], options: CompressionOptions) {
         guard !picked.isEmpty else { return }
-        let defaults = UserDefaults.standard
-        let tier = QualityTier(rawValue: defaults.string(forKey: SettingsKeys.defaultTier) ?? "") ?? .medium
-        let cap = ResolutionCap(rawValue: defaults.string(forKey: SettingsKeys.defaultCap) ?? "") ?? .original
-        let format = OutputFormat(rawValue: defaults.string(forKey: SettingsKeys.defaultFormat) ?? "") ?? .hevc
-        let audio = AudioOption(rawValue: defaults.string(forKey: SettingsKeys.defaultAudio) ?? "") ?? .keep
-        let fps = FpsCap(rawValue: defaults.string(forKey: SettingsKeys.defaultFps) ?? "") ?? .original
-        let options = CompressionOptions(tier: tier, cap: cap, format: format, audio: audio, fps: fps)
         var newRecords: [CompressionRecord] = []
         for p in picked {
             let r = CompressionRecord(

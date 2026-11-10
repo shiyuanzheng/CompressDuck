@@ -3,7 +3,7 @@ import Photos
 
 /// 空间洞察：相册里最大的 20 个文件，勾选后直接入队
 struct SpaceInsightView: View {
-    var onStart: ([PickedItem]) -> Void
+    var onStart: ([PickedItem], CompressionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var assets: [PHAsset] = []
@@ -137,7 +137,7 @@ struct SpaceInsightView: View {
                 .font(.subheadline.weight(.semibold))
             Spacer()
             Button {
-                onStart(selectedItems)
+                onStart(selectedItems, effectiveOptions)
             } label: {
                 Text("压缩所选")
                     .font(.headline)
@@ -152,6 +152,17 @@ struct SpaceInsightView: View {
         .background(.bar)
     }
 
+
+    /// 洞察页默认走用户上次保存的设置（与设置页初始值一致）
+    private var effectiveOptions: CompressionOptions {
+        let d = UserDefaults.standard
+        let tier = QualityTier(rawValue: d.string(forKey: SettingsKeys.defaultTier) ?? "") ?? .medium
+        let cap = ResolutionCap(rawValue: d.string(forKey: SettingsKeys.defaultCap) ?? "") ?? .original
+        let format = OutputFormat(rawValue: d.string(forKey: SettingsKeys.defaultFormat) ?? "") ?? .hevc
+        let audio = AudioOption(rawValue: d.string(forKey: SettingsKeys.defaultAudio) ?? "") ?? .keep
+        let fps = FpsCap(rawValue: d.string(forKey: SettingsKeys.defaultFps) ?? "") ?? .original
+        return CompressionOptions(tier: tier, cap: cap, format: format, audio: audio, fps: fps)
+    }
     private func toggle(_ id: String) {
         if selected.contains(id) {
             selected.remove(id)

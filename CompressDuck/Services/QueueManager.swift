@@ -31,6 +31,7 @@ final class QueueManager {
         var progress: Double
         var outputURL: URL?
         var savedLocalID: String?
+        var cancelFlag: CancelFlag?
         var outputBytes: Int64
 
         init(record: CompressionRecord) {
@@ -238,8 +239,8 @@ final class QueueManager {
         saveContext()
 
         let flag = CancelFlag()
-        activeCancelFlag = flag
-        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
+        jobs[index].cancelFlag = flag
+        let shouldCancel:  () -> Bool = { flag.isCanceled }
         let recordID = record.id
         let onProgress: @Sendable (Double) -> Void = { p in
             DispatchQueue.main.async {
@@ -377,15 +378,19 @@ final class QueueManager {
         guard index < jobs.count else { return }
         guard let url = jobs[index].outputURL else { return }
         let record = jobs[index].record
+        let creationDate = jobs[index].asset?.creationDate
+            ?? record.sourceFilePath.flatMap { path -> Date? in
+                let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+                return attrs?[.modificationDate] as? Date
+            }
         jobs[index].phase = .saving
         do {
             let newID = try await MediaLibrary.saveFile(
                 kind: record.kind,
                 fileURL: url,
-                filename: record.filename
+                filename: record.filename,
+                creationDate: creationDate
             )
-            if index < jobs.count {
-                jobs[index].savedLocalID = newID
                 jobs[index].record.outputAssetLocalID = newID
                 try? FileManager.default.removeItem(at: url)
                 jobs[index].outputURL = nil
@@ -458,13 +463,16 @@ final class QueueManager {
             jobs[idx].record.statusRaw = JobStatus.pending.rawValue
             jobs[idx].phase = .canceled
         } else {
-            activeCancelFlag?.cancel()
+            jobs[idx].cancelFlag?.cancel()
         }
     }
     func cancelAll() {
         for i in jobs.indices where jobs[i].phase == .waiting {
             jobs[i].record.statusRaw = JobStatus.pending.rawValue
             jobs[i].phase = .canceled
+        }
+        for i in jobs.indices {
+            jobs[i].cancelFlag?.cancel()
         }
         activeCancelFlag?.cancel()
     }
@@ -516,11 +524,11 @@ final class QueueManager {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     /// 离开任务页时清理：未保存的输出文件一并删除
+    /// 离开任务页时清理：只清已完成任务的未保存输出，失败/取消的记录保留在历史里
     func clearFinished() {
-        for job in jobs where job.savedLocalID == nil {
+        for job in jobs where job.phase == .done && job.savedLocalID == nil {
             if let url = job.outputURL {
                 try? FileManager.default.removeItem(at: url)
-                job.record.statusRaw = JobStatus.done.rawValue
             }
         }
         jobs.removeAll()
@@ -542,8 +550,8 @@ final class QueueManager {
         saveContext()
 
         let flag = CancelFlag()
-        activeCancelFlag = flag
-        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
+        jobs[index].cancelFlag = flag
+        let shouldCancel:  () -> Bool = { flag.isCanceled }
         let recordID = record.id
         let onProgress: @Sendable (Double) -> Void = { p in
             DispatchQueue.main.async {
@@ -623,7 +631,6 @@ final class QueueManager {
             saveContext()
         }
     }
-}
 
 // MARK: - 辅助类型
 

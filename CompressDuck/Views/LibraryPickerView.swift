@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// 素材选择器（VideoDuck 式）：液态玻璃顶栏、按类型/大小筛选、按时间/大小排序、文件导入
 struct LibraryPickerView: View {
-    var onStart: ([PickedItem]) -> Void
+    var onStart: ([PickedItem], CompressionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -99,8 +99,8 @@ struct LibraryPickerView: View {
                 Text(importError ?? "")
             })
             .sheet(isPresented: $showSetup) {
-                CompressionSetupView(items: allPicked) { items in
-                    onStart(items)
+                CompressionSetupView(items: allPicked) { items, options in
+                    onStart(items, options)
                 }
             }
     }

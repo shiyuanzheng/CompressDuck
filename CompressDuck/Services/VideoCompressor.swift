@@ -254,8 +254,12 @@ enum VideoCompressor {
                         lastKept = pts
                         if !videoWriterInput.append(sb) {
                             reader.cancelReading()
-                            break
+                            let appendError = writer.error ?? CompressionError.encodeFailed
+                            writer.cancelWriting()
+                            finishOnce(.failure(appendError))
+                            return
                         }
+
                         if durationSeconds > 0 {
                             onProgress(min(1, max(0, pts / durationSeconds)))
                         }
@@ -280,8 +284,11 @@ enum VideoCompressor {
                         }
                         if !wIn.append(sb) {
                             reader.cancelReading()
+                            audioSourceDrained = true
+                            maybeFinishWriting()
                             break
                         }
+
                     }
                     maybeFinishWriting()
                 }

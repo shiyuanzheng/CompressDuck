@@ -151,13 +151,16 @@ enum MediaLibrary {
 
     // MARK: 保存与删除
 
-    static func saveFile(kind: MediaKind, fileURL: URL, filename: String) async throws -> String {
+    static func saveFile(kind: MediaKind, fileURL: URL, filename: String, creationDate: Date?) async throws -> String {
         CleanupService.ensureDir()
         var newID: String?
         try await PHPhotoLibrary.shared().performChanges {
             let resOpts = PHAssetResourceCreationOptions()
             resOpts.originalFilename = filename
             let request = PHAssetCreationRequest.forAsset()
+            if let creationDate {
+                request.creationDate = creationDate
+            }
             if kind == MediaKind.video {
                 request.addResource(with: .video, fileURL: fileURL, options: resOpts)
             } else {

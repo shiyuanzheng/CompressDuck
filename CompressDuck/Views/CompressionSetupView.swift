@@ -4,7 +4,7 @@ import Photos
 /// 压缩设置：模式（画质/体积优先）+ 档位卡片 + 高级选项 + 开始按钮
 struct CompressionSetupView: View {
     var items: [PickedItem]
-    var onStart: ([PickedItem]) -> Void
+    var onStart: ([PickedItem], CompressionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -362,7 +362,7 @@ struct CompressionSetupView: View {
     private var startBar: some View {
         Button {
             persistDefaults()
-            onStart(items)
+            onStart(items, effectiveOptions)
         } label: {
             Text("开始压缩（\(items.count) 项 · 预计输出 ≈ \(Fmt.bytes(estimate))）")
         }
