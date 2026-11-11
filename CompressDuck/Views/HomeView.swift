@@ -116,6 +116,7 @@ struct HomeView: View {
     private var actionSection: some View {
         VStack(spacing: 0) {
             Button {
+                DuckFeedback.medium()
                 showPicker = true
             } label: {
                 Label("选择视频和照片", systemImage: "arrow.down.circle.fill")

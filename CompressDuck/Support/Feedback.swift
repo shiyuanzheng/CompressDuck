@@ -20,3 +20,20 @@ enum DuckFeedback {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
 }
+
+extension DuckFeedback {
+    /// 轻触感：选中/切换/按钮按下
+    static func light() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// 中触感：重要的状态转换（进入压缩、完成一批）
+    static func medium() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// 选择变化：True HUD 式的细反馈
+    static func selection() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+}

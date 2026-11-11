@@ -61,7 +61,7 @@ struct QueueView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 ProgressView(value: queue.overallProgress)
-                    .tint(Color.accentColor)
+                    .tint(Duck.yellowDeep)
             }
         }
         .frame(maxWidth: .infinity)
@@ -133,7 +133,7 @@ struct QueueView: View {
                         .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor))
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Duck.yellow))
                         .foregroundStyle(Color.black)
                 }
                 .buttonStyle(.plain)

@@ -536,6 +536,7 @@ final class QueueManager {
         }
     }
     func cancelAll() {
+        DuckFeedback.medium()
         for i in jobs.indices where jobs[i].phase == .waiting {
             jobs[i].record.statusRaw = JobStatus.pending.rawValue
             jobs[i].phase = .canceled

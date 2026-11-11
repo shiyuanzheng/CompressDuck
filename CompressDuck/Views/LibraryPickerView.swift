@@ -286,6 +286,7 @@ struct LibraryPickerView: View {
     }
 
     private func switchKind(_ kind: MediaKind?) {
+        DuckFeedback.selection()
         withAnimation(.snappy(duration: 0.25)) {
             filter = kind
             sizeFilterBytes = 0
@@ -436,6 +437,7 @@ struct LibraryPickerView: View {
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
+                .accessibilityLabel(allPicked.isEmpty ? "未选择素材" : "开始下一步，已选 \(allPicked.count) 项")
                 .opacity(allPicked.isEmpty ? 0.4 : 1)
                 .accessibilityLabel("预览第一个选中项")
                 Text(bottomSummary)
@@ -631,6 +633,7 @@ struct LibraryPickerView: View {
     static let selectAllLimit = 500
 
     private func selectAllFiltered() {
+        DuckFeedback.light()
         for asset in displayAssets where !selectedSet.contains(asset.localIdentifier) {
             if selectedOrder.count >= Self.selectAllLimit {
                 selectLimitReached = true

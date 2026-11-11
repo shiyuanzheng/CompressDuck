@@ -17,7 +17,10 @@ struct AssetCell: View {
     private let gridSide: CGFloat = 130
 
     var body: some View {
-        Button(action: onTap) {
+        Button {
+            DuckFeedback.selection()
+            onTap()
+        } label: {
             ZStack(alignment: .bottomTrailing) {
                 baseImage
                     .frame(width: gridSide, height: gridSide)
@@ -33,6 +36,8 @@ struct AssetCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(asset.mediaType == .video ? "视频，\(size.map { Fmt.bytesShort($0) } ?? "")" : "照片，\(size.map { Fmt.bytesShort($0) } ?? "")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .task(id: asset.localIdentifier) { loadImage() }
     }
 
