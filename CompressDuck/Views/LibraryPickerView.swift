@@ -48,6 +48,7 @@ struct LibraryPickerView: View {
     @State private var previewItem: PickedItem?
     @State private var previewItemSet = false
     @State private var selectLimitReached = false
+    @State private var isLoadingAssets = false
     @State private var displayCache: [PHAsset]?
     @State private var cachedKey: String = ""
     @State private var renderCount = 120
