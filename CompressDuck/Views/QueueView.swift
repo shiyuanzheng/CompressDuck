@@ -5,6 +5,8 @@ import Photos
 struct QueueView: View {
     var onFinish: () -> Void
     @State private var showDeleteModal = false
+    /// 防止 .task 与 onChange 双通道重复调度弹窗
+    @State private var deletePromptScheduled = false
 
     @Environment(QueueManager.self) private var queue
 
@@ -46,13 +48,9 @@ struct QueueView: View {
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
             .onChange(of: queue.allFinished) { _, finished in
-                if finished && !queue.replaceableJobs.isEmpty && !queue.deletePromptDismissed {
-                    // 延迟 0.8s：先让"嘎！搞定"完成态渲染完成再弹模态
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                        showDeleteModal = true
-                    }
-                }
+                if finished { promptDeleteIfFinished() }
             }
+            .task { promptDeleteIfFinished() }
             .alert("删除原片？", isPresented: $showDeleteModal) {
                 Button("删除 \(queue.replaceableJobs.count) 个原片", role: .destructive) {
                     Task { await queue.deleteOriginalsForDoneJobs() }
@@ -65,15 +63,34 @@ struct QueueView: View {
             }
         }
         // 允许下滑返回首页：压缩后台继续，首页“任务进行中”卡片随时可回——不再强制锁死（消除割裂感）
+
+    }
+    /// 删除提示双通道：入场即查（覆盖"到达时已全部完成"），完成翻转时再查（覆盖在场观看）。
+    private func promptDeleteIfFinished() {
+        guard !deletePromptScheduled else { return }
+        guard queue.allFinished, !queue.deletePromptDismissed, !queue.replaceableJobs.isEmpty else { return }
+        deletePromptScheduled = true
+        // 延迟 0.8s：先让"嘎！搞定"完成态渲染完成再弹模态
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard queue.allFinished, !queue.deletePromptDismissed else { return }
+            showDeleteModal = true
+        }
+
     }
 
     private var summaryCard: some View {
         VStack(spacing: 8) {
             if queue.allFinished {
+                let totalIn = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.inputBytes }
+                let totalOut = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.outputBytes }
+                let failed = queue.jobs.filter { $0.phase == .failed }.count
                 Text("嘎！搞定 🎉")
                     .font(.title2.weight(.heavy))
-                Text("本次腾出 \(Fmt.bytes(queue.freedThisSession)) · 完成 \(queue.doneCount)/\(queue.jobs.count)")
+                Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(queue.freedThisSession))")
                     .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(failed > 0 ? "完成 \(queue.doneCount)/\(queue.jobs.count) · 失败 \(failed)" : "完成 \(queue.doneCount)/\(queue.jobs.count)")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
                 Text("\(Int(queue.overallProgress * 100))%")

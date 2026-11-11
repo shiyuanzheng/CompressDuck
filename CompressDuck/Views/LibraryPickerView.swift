@@ -54,6 +54,8 @@ struct LibraryPickerView: View {
     @State private var renderCount = 120
     @State private var scanVersion = 0
     @State private var shareSelected = false
+    /// true = sheet 内容已切换为队列页（原位替换，无 present/dismiss 竞态）
+    @State private var showQueuePage = false
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
     private var scannedAssets: [PHAsset] {
@@ -104,7 +106,12 @@ struct LibraryPickerView: View {
     }
 
     var body: some View {
-        NavigationStack { rootContent }
+        Group {
+            if showQueuePage {
+                // 队列页原位替换 picker 内容：点击"开始压缩"后零竞态直达队列（无 sheet 关闭动画窗口期）
+                QueueView(onFinish: { dismiss() })
+            } else {
+                NavigationStack { rootContent }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("选择素材")
@@ -137,7 +144,8 @@ struct LibraryPickerView: View {
             }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items, options in
-                    showSetup = false
+                    showQueuePage = true   // 先原位切到队列页（在 setup sheet 背后完成替换）
+                    showSetup = false      // 再收起设置页：滑下即见队列，不经过首页
                     onStart(items, options)
                 }
             }
@@ -151,6 +159,8 @@ struct LibraryPickerView: View {
                     MediaShareSheet(items: allPicked)
                 }
             }
+            }
+        }
     }
 
     @ViewBuilder

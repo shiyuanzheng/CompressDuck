@@ -521,7 +521,9 @@ final class QueueManager {
         do {
             try await MediaLibrary.deleteAssets(localIDs: ids)
             for job in replaceableJobs {
-                job.record.replacedOriginal = true
+                if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                    jobs[idx].record.replacedOriginal = true
+                }
             }
         } catch {
             // 用户取消或失败：保留原片

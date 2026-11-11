@@ -13,6 +13,7 @@ struct HomeView: View {
     @State private var showPicker = false
     @State private var showQueue = false
     @State private var showInsight = false
+    @State private var showQueueInInsight = false
 
     private var doneRecords: [CompressionRecord] {
         records.filter { r in r.status == .done }
@@ -61,18 +62,23 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $showPicker) {
+            // 队列页在 picker sheet 内原位切换：不再"关 sheet → 延迟弹 cover"（两层 sheet 退场约 0.6s，
+            // 延迟弹出会与退场动画相撞被系统吞掉，才会先跳回首页再跳完成页。内容替换无 present/dismiss 竞态。
             LibraryPickerView { picked, options in
-                showPicker = false
                 startCompression(picked: picked, options: options)
             }
         }
         .fullScreenCover(isPresented: $showQueue) {
             QueueView(onFinish: { showQueue = false })
         }
-        .sheet(isPresented: $showInsight) {
-            SpaceInsightView { items, options in
-                showInsight = false
-                startCompression(picked: items, options: options)
+        .sheet(isPresented: $showInsight, onDismiss: { showQueueInInsight = false }) {
+            if showQueueInInsight {
+                QueueView(onFinish: { showInsight = false })
+            } else {
+                SpaceInsightView { items, options in
+                    showQueueInInsight = true
+                    startCompression(picked: items, options: options)
+                }
             }
         }
     }
@@ -288,9 +294,6 @@ struct HomeView: View {
         }
         try? modelContext.save()
         queue.enqueue(records: newRecords)
-        // 延迟到下一 runloop：等 picker sheet 关闭动画完成再弹队列页，避免 cover 被 sheet 吞掉
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            showQueue = true
-        }
+        // 队列页呈现由调用链负责：picker 路径在 sheet 内原位切换，insight 路径同理（HomeView 顶层定义）。
     }
 }
