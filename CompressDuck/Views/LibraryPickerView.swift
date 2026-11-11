@@ -51,8 +51,6 @@ struct LibraryPickerView: View {
     @State private var previewItemSet = false
     @State private var selectLimitReached = false
     @State private var isLoadingAssets = false
-    @State private var displayCache: [PHAsset]?
-    @State private var cachedKey: String = ""
     @State private var renderCount = 120
     @State private var scanVersion = 0
     @State private var shareSelected = false
@@ -331,7 +329,7 @@ struct LibraryPickerView: View {
         case nil:
             fetchResult = PHAsset.fetchAssets(with: opts)
         }
-        scanVersion += 1
+        rebuildDisplayList()
     }
 
     /// 网格：3 列满贴（间距 1pt，与 VideoDuck 一致）；扫描未完成时已扫到的照样显示
@@ -358,18 +356,25 @@ struct LibraryPickerView: View {
                 }
             }
             .padding(.horizontal, 1)
-            .onChange(of: sort) { _, _ in renderCount = 120 }
-            .onChange(of: sizeFilterBytes) { _, _ in renderCount = 120 }
+            .onChange(of: sort) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
+            .onChange(of: sizeFilterBytes) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
         }
     }
     /// 通过筛选 + 排序后的素材（缓存版：仅在输入变化时重算，body 不再每帧排序 2.9 万条）
-    private var displayAssets: [PHAsset] {
-        let scanVersion = self.scanVersion
-        let cacheKey = sort.rawValue + "|\(sizeFilterBytes)|\(scanVersion)|\(filter.map { $0.rawValue } ?? "all")"
-        if let cached = displayCache, cachedKey == cacheKey {
-            return cached
+    /// displayAssets 已由 rebuildDisplayList() 显式维护（@State），body 只读不重算
+    @State private var displayAssets: [PHAsset] = []
+
+    private func rebuildDisplayList() {
+        var list: [PHAsset] = []
+        fetchResult?.enumerateObjects { asset, _, _ in
+            list.append(asset)
         }
-        var list = scannedAssets
         if sizeFilterBytes > 0 {
             list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
@@ -383,11 +388,7 @@ struct LibraryPickerView: View {
         case .sizeAsc:
             list.sort { a, b in (sizes[a.localIdentifier] ?? .max) < (sizes[b.localIdentifier] ?? .max) }
         }
-        DispatchQueue.main.async {
-            self.displayCache = list
-            self.cachedKey = cacheKey
-        }
-        return list
+        displayAssets = list
     }
 
     private var fileSection: some View {
@@ -570,7 +571,7 @@ struct LibraryPickerView: View {
             }
             sizes.merge(bootS) { _, new in new }
             names.merge(bootN) { _, new in new }
-            scanVersion += 1
+            rebuildDisplayList()
         }
 
         // 需要实扫的：缓存缺失，或相册标记变了（缓存整体不可信）
@@ -601,7 +602,7 @@ struct LibraryPickerView: View {
                     await MainActor.run {
                         self.sizes.merge(batchS) { _, new in new }
                         self.names.merge(batchN) { _, new in new }
-                        self.scanVersion += 1
+                        self.rebuildDisplayList()
                     }
                 }
             }
@@ -620,7 +621,7 @@ struct LibraryPickerView: View {
             await MainActor.run {
                 self.sizes.merge(finalS) { _, new in new }
                 self.names.merge(finalN) { _, new in new }
-                self.scanVersion += 1
+                self.rebuildDisplayList()
             }
         }
     }
