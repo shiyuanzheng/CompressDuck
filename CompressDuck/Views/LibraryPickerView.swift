@@ -504,14 +504,19 @@ struct LibraryPickerView: View {
     private func refreshIfAuthorized() {
         guard authStatus == .authorized || authStatus == .limited else { return }
         if assets.isEmpty {
-            // 1) 持久化快照同步打底（毫秒级，打开即渲染，消除"先空白"）
-            let snap = MediaLibrary.loadAssetSnapshot(filter: filter)
-            if !snap.isEmpty {
-                assets = snap
-                scanVersion += 1   // 强制 displayAssets 缓存失效，网格立即重算
-            }
+            // 1) 持久化快照：后台加载（withLocalIdentifiers 2.9 万 id 在主线程需 ~1s，必须移出）
+            //    加载完成前显示空网格骨架，完成后立即渲染
             compressMarks = SizeScanCache.loadMarks()
-            scanSizes()
+            Task.detached(priority: .userInitiated) {
+                let snap = MediaLibrary.loadAssetSnapshot(filter: filter)
+                await MainActor.run {
+                    if !snap.isEmpty {
+                        self.assets = snap
+                        self.scanVersion += 1
+                    }
+                    self.scanSizes()
+                }
+            }
             // 2) 后台全量校准：以 fresh 为准无条件更新（消除快照过期导致的"永久 0 个文件"）
             Task.detached(priority: .userInitiated) {
                 let fresh = MediaLibrary.fetchAssets(filter: nil)

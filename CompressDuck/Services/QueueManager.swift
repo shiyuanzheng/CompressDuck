@@ -82,10 +82,10 @@ final class QueueManager {
             return "图片"
         }
         var countLabel: String {
-            count == 1 ? "单个文件" : "(count) 个文件"
+            count == 1 ? "单个文件" : "\(count) 个文件"
         }
         var sourceLabel: String {
-            fromFiles > 0 ? " · (fromFiles) 个来自文件" : ""
+            fromFiles > 0 ? " · \(fromFiles) 个来自文件" : ""
         }
     }
 
@@ -113,6 +113,12 @@ final class QueueManager {
         jobs.filter { job in
             job.phase == .done && job.savedLocalID != nil && !job.record.replacedOriginal
         }
+    }
+
+    var saveFailedCount: Int {
+        jobs.filter { job in
+            job.phase == .done && job.savedLocalID == nil && job.record.errorText != nil
+        }.count
     }
 
     var unsavedJobs: [Job] {

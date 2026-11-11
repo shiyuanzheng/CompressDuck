@@ -288,6 +288,9 @@ struct HomeView: View {
         }
         try? modelContext.save()
         queue.enqueue(records: newRecords)
-        showQueue = true
+        // 延迟到下一 runloop：等 picker sheet 关闭动画完成再弹队列页，避免 cover 被 sheet 吞掉
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            showQueue = true
+        }
     }
 }

@@ -25,8 +25,12 @@ struct QueueView: View {
                             onReplace: { Task { await queue.replaceOriginal(id: job.id) } }
                         )
                     }
-                    if queue.allFinished && !queue.replaceableJobs.isEmpty && !queue.deletePromptDismissed {
-                        deletePromptCard
+                    if queue.allFinished && !queue.deletePromptDismissed {
+                        if !queue.replaceableJobs.isEmpty {
+                            deletePromptCard
+                        } else if queue.unsavedJobs.isEmpty && queue.doneCount > 0 && queue.saveFailedCount > 0 {
+                            saveFailedCard
+                        }
                     }
                 }
                 .padding(16)
@@ -88,6 +92,20 @@ struct QueueView: View {
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
         .scaleEffect(queue.allFinished ? 1 : 0.97)
         .animation(.spring(response: 0.45, dampingFraction: 0.75), value: queue.allFinished)
+    }
+
+    /// 保存失败提示卡：autoSave 开启但保存入库失败的任务
+    private var saveFailedCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("部分文件保存失败", systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(Duck.orange)
+            Text("压缩已完成，但保存到相册失败（可能是权限或 iCloud 问题）。你可以在任务列表里单独重试保存或分享。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .duckCard()
     }
 
     private var deletePromptCard: some View {
