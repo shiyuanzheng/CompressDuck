@@ -25,6 +25,60 @@ enum MediaLibrary {
 
     // MARK: 素材
 
+    /// 持久化的素材快照：localIdentifier + creationDate + mediaType
+    /// （打开图库"先空白再加载"的根因：打开页面才同步枚举 2.9 万 PHAsset 耗时数百 ms+，
+    ///  而相册快照本身变化极少——冷启动后台预热 + 持久化后打开即用）
+    struct AssetSnapshotEntry: Codable {
+        var id: String
+        var date: Date
+        var isVideo: Bool
+    }
+
+    private static let snapshotURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("duck_asset_snapshot.json")
+    }()
+
+    /// 同步读取持久化快照（毫秒级），供页面打开立即渲染
+    static func loadAssetSnapshot(filter: MediaKind?) -> [PHAsset] {
+        guard let data = try? Data(contentsOf: snapshotURL),
+              let entries = try? JSONDecoder().decode([AssetSnapshotEntry].self, from: data) else {
+            return []
+        }
+        var assets: [PHAsset] = []
+        for e in entries {
+            if let a = lookupAsset(id: e.id) {
+                if filter == .video && a.mediaType != .video { continue }
+                if filter == .photo && a.mediaType != .image { continue }
+                assets.append(a)
+            }
+        }
+        return assets
+    }
+
+    /// 后台全量刷新快照并持久化（冷启动预热时调用）
+    static func refreshAssetSnapshot() {
+        let all = fetchAssetsSync()
+        let entries = all.map { a in
+            AssetSnapshotEntry(id: a.localIdentifier, date: a.creationDate ?? .distantPast, isVideo: a.mediaType == .video)
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            try? data.write(to: snapshotURL, options: .atomic)
+        }
+    }
+
+    private static func fetchAssetsSync() -> [PHAsset] {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.wantsIncrementalChangeDetails = false
+        var assets: [PHAsset] = []
+        let fetchResult = PHAsset.fetchAssets(with: opts)
+        fetchResult.enumerateObjects { asset, _, _ in
+            assets.append(asset)
+        }
+        return assets
+    }
+
     static func fetchAssets(filter: MediaKind?) -> [PHAsset] {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]

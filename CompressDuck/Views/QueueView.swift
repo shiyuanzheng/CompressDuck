@@ -35,13 +35,13 @@ struct QueueView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("后台运行") { onFinish() }
-                        .opacity(queue.allFinished ? 0 : 1)
+                    Button(queue.allFinished ? "完成" : "后台运行") { onFinish() }
+                        .foregroundStyle(Duck.yellowDeep)
                 }
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
         }
-        .interactiveDismissDisabled(!queue.allFinished)
+        // 允许下滑返回首页：压缩后台继续，首页“任务进行中”卡片随时可回——不再强制锁死（消除割裂感）
     }
 
     private var summaryCard: some View {

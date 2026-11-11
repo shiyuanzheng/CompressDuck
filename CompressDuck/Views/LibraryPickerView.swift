@@ -497,9 +497,24 @@ struct LibraryPickerView: View {
     private func refreshIfAuthorized() {
         guard authStatus == .authorized || authStatus == .limited else { return }
         if assets.isEmpty {
-            assets = MediaLibrary.fetchAssets(filter: filter)
+            // 1) 持久化快照同步打底（毫秒级，打开即渲染，消除"先空白"）
+            let snap = MediaLibrary.loadAssetSnapshot(filter: filter)
+            if !snap.isEmpty {
+                assets = snap
+            }
             compressMarks = SizeScanCache.loadMarks()
             scanSizes()
+            // 2) 后台全量校准（快照缺失/过期时补齐；2.9 万枚举不再阻塞首帧）
+            Task.detached(priority: .userInitiated) {
+                let fresh = MediaLibrary.fetchAssets(filter: nil)
+                await MainActor.run {
+                    if self.assets.isEmpty || self.assets.count != fresh.count {
+                        self.assets = fresh
+                        self.scanVersion += 1
+                    }
+                }
+                MediaLibrary.refreshAssetSnapshot()
+            }
         }
     }
 

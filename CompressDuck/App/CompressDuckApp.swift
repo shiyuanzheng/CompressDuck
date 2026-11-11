@@ -18,6 +18,10 @@ struct CompressDuckApp: App {
         CleanupService.cleanLeftovers()
         AlbumChangeWatcher.start()
         registerBackgroundCompress()
+        // 冷启动后台预热相册快照（首次为空时建立，之后毫秒级增量）
+        Task.detached(priority: .utility) {
+            MediaLibrary.refreshAssetSnapshot()
+        }
     }
 
     var body: some Scene {
