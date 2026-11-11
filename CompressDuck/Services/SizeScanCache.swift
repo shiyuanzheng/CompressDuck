@@ -56,7 +56,11 @@ enum SizeScanCache {
 
 /// 全局相册变更监听：任何增删改都让缓存失效（bump token）
 enum AlbumChangeWatcher {
+    private static var registered = false
+
     static func start() {
+        guard !registered else { return }
+        registered = true
         PHPhotoLibrary.shared().register(
             PHPhotoLibraryChangeObserverProxy(onChange: {
                 SizeScanCache.bumpToken()

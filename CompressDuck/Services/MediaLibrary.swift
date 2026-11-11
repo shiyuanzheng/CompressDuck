@@ -105,16 +105,30 @@ enum MediaLibrary {
     }
 
     static func fileSize(of asset: PHAsset) -> Int64? {
+        resourceInfo(of: asset)?.size
+    }
+
+    /// 一次 assetResources 调用同时取回大小与文件名（扫描场景避免双倍 KVC 调用）
+    static func resourceInfo(of asset: PHAsset) -> (size: Int64, name: String?)? {
         let resources = PHAssetResource.assetResources(for: asset)
-        var result: Int64?
+        let preferred: [PHAssetResourceType] = asset.mediaType == .video
+            ? [.video, .fullSizeVideo]
+            : [.photo, .fullSizePhoto]
+        var fallbackSize: Int64?
+        var fallbackName: String?
         for r in resources {
-            let ok = (r.type == .video || r.type == .fullSizeVideo || r.type == .photo || r.type == .fullSizePhoto)
-            if ok, let n = r.value(forKey: "fileSize") as? NSNumber {
-                result = n.int64Value
-                break
+            if preferred.contains(r.type) {
+                let size = (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
+                let name = r.originalFilename
+                if let size { return (size, name) }
+                if fallbackSize == nil { fallbackSize = size; fallbackName = name }
+            } else if fallbackSize == nil {
+                fallbackSize = (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
+                fallbackName = r.originalFilename
             }
         }
-        return result
+        if let size = fallbackSize { return (size, fallbackName) }
+        return nil
     }
 
     static func originalFilename(of asset: PHAsset) -> String? {

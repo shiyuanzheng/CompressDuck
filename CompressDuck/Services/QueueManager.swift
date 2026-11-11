@@ -159,7 +159,8 @@ final class QueueManager {
         // 防重复：同一素材（assetLocalID 或源文件路径）不允许重复入队（防连点）
         for r in records where r.status == .pending || r.status == .running {
             let duplicate = jobs.contains { j in
-                j.record.assetLocalID == r.assetLocalID && j.record.sourceFilePath == r.sourceFilePath
+                (!r.assetLocalID.isEmpty && j.record.assetLocalID == r.assetLocalID)
+                    || ((r.sourceFilePath ?? "").isEmpty == false && j.record.sourceFilePath == r.sourceFilePath)
             }
             if duplicate { continue }
             var job = Job(record: r)
@@ -237,6 +238,11 @@ final class QueueManager {
             jobs[index].record.errorText = nil
             jobs[index].phase = .canceled
             saveContext()
+        } catch is CancellationError {
+            jobs[index].record.statusRaw = JobStatus.pending.rawValue
+            jobs[index].record.errorText = nil
+            jobs[index].phase = .canceled
+            saveContext()
         } catch {
             // 瞬时错误自动重试一次（iCloud 抖动等）；第二次失败才标记失败
             jobs[index].retryAttempt = (jobs[index].retryAttempt ?? 0) + 1
@@ -272,11 +278,10 @@ final class QueueManager {
         jobs[index].phase = .preparing
         record.statusRaw = JobStatus.running.rawValue
         saveContext()
-        saveContext()
 
         let flag = CancelFlag()
         jobs[index].cancelFlag = flag
-        let shouldCancel:  () -> Bool = { flag.isCanceled }
+        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
         let recordID = record.id
         let onProgress: @Sendable (Double) -> Void = { p in
             DispatchQueue.main.async {
@@ -567,8 +572,15 @@ final class QueueManager {
 
     static var memoryPressure = false {
         didSet {
-            if memoryPressure != oldValue {
-                DuckLog.compress.info("内存压力: \(memoryPressure)")
+            guard memoryPressure != oldValue else { return }
+            DuckLog.compress.info("内存压力: \(memoryPressure)")
+            if memoryPressure {
+                // 30 秒无新警告则自动恢复
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                    if QueueManager.memoryPressure {
+                        QueueManager.memoryPressure = false
+                    }
+                }
             }
         }
     }
@@ -606,14 +618,15 @@ final class QueueManager {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     /// 离开任务页时清理：未保存的输出文件一并删除
-    /// 离开任务页时清理：只清已完成任务的未保存输出，失败/取消的记录保留在历史里
+    /// 离开任务页时清理：只清已完成任务的未保存输出，失败/取消的记录保留在历史里。
+    /// 有运行中/排队任务时不清空（避免并发 runJob 的 index 失效）
     func clearFinished() {
-        for job in jobs where job.phase == .done && job.savedLocalID == nil {
-            if let url = job.outputURL {
+        for job in jobs {
+            if job.phase == .done && job.savedLocalID == nil, let url = job.outputURL {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        jobs.removeAll()
+        jobs.removeAll { $0.isBusy }  // 运行中任务保留（index 保护），其余清掉
         activeCancelFlag = nil
         deletePromptDismissed = false
     }
@@ -633,7 +646,7 @@ final class QueueManager {
 
         let flag = CancelFlag()
         jobs[index].cancelFlag = flag
-        let shouldCancel:  () -> Bool = { flag.isCanceled }
+        let shouldCancel: @Sendable () -> Bool = { flag.isCanceled }
         let recordID = record.id
         let onProgress: @Sendable (Double) -> Void = { p in
             DispatchQueue.main.async {

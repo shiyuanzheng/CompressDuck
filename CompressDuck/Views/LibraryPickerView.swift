@@ -558,8 +558,13 @@ struct LibraryPickerView: View {
             var n: [String: String] = [:]
             var sinceFlush = 0
             for a in needScan {
-                s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
-                n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
+                if let info = MediaLibrary.resourceInfo(of: a) {
+                    s[a.localIdentifier] = info.size
+                    n[a.localIdentifier] = info.name ?? Fmt.defaultAssetName(a)
+                } else {
+                    s[a.localIdentifier] = 0
+                    n[a.localIdentifier] = Fmt.defaultAssetName(a)
+                }
                 sinceFlush += 1
                 // 渐进回传：每 500 条刷新一次 UI（而不是全部扫完才回传）
                 if sinceFlush >= 500 {
