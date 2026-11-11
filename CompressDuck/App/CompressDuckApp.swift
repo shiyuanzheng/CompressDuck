@@ -27,6 +27,8 @@ struct CompressDuckApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Duck.paper.ignoresSafeArea())
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     QueueManager.memoryPressure = true
                 }

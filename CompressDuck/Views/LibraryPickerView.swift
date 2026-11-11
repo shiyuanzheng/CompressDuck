@@ -105,6 +105,8 @@ struct LibraryPickerView: View {
 
     var body: some View {
         NavigationStack { rootContent }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("选择素材")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
