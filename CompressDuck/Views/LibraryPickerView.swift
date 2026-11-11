@@ -35,7 +35,9 @@ struct LibraryPickerView: View {
     @State private var filter: MediaKind?
     @State private var sort: SortOrder = SortOrder.defaultOrder
     @State private var sizeFilterBytes: Int64 = 0
-    @State private var assets: [PHAsset] = []
+    @State private var fetchResult: PHFetchResult<PHAsset>?
+    /// 素材总数（从 fetchResult 取，惰性）
+    private var assetCount: Int { fetchResult?.count ?? 0 }
     @State private var sizes: [String: Int64] = [:]
     @State private var names: [String: String] = [:]
     @State private var selectedOrder: [String] = []
@@ -57,16 +59,30 @@ struct LibraryPickerView: View {
 
     /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
     private var scannedAssets: [PHAsset] {
-        assets
+        var list: [PHAsset] = []
+        fetchResult?.enumerateObjects { asset, _, _ in
+            list.append(asset)
+        }
+        return list
     }
 
     private var selectedSet: Set<String> {
         Set(selectedOrder)
     }
 
+    /// localIdentifier -> PHAsset 索引（fetchResult 枚举一次建立）
+    private var assetIndex: [String: PHAsset] {
+        var idx: [String: PHAsset] = [:]
+        fetchResult?.enumerateObjects { asset, _, _ in
+            idx[asset.localIdentifier] = asset
+        }
+        return idx
+    }
+
     private var picked: [PickedItem] {
-        selectedOrder.compactMap { id in
-            guard let asset = assets.first(where: { a in a.localIdentifier == id }) else { return nil }
+        let idx = assetIndex
+        return selectedOrder.compactMap { id in
+            guard let asset = idx[id] else { return nil }
             let name = names[id] ?? Fmt.defaultAssetName(asset)
             return PickedItem(
                 id: id,
@@ -173,7 +189,7 @@ struct LibraryPickerView: View {
             if !pickedFiles.isEmpty {
                 fileSection
             }
-            if displayAssets.isEmpty {
+            if assetCount == 0 {
                 emptyView
             } else {
                 grid
@@ -264,7 +280,7 @@ struct LibraryPickerView: View {
     }
 
     private var headerTitle: String {
-        let count = assets.count
+        let count = assetCount
         let kindName: String
         switch filter {
         case .video: kindName = "视频"
@@ -297,9 +313,25 @@ struct LibraryPickerView: View {
             sizeFilterBytes = 0
         }
         renderCount = 120
-        // 切换类型后重新拉取该类型的素材（缓存已打底，切换是瞬时的）
+        // 切换类型：PHFetchResult 直接换数据源（惰性，瞬时）
         selectedOrder.removeAll()
-        assets = MediaLibrary.fetchAssets(filter: kind)
+        reloadFetchResult()
+    }
+
+    /// 按 filter 重建 fetchResult（惰性集合，瞬时完成）
+    private func reloadFetchResult() {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.wantsIncrementalChangeDetails = false
+        switch filter {
+        case .video:
+            fetchResult = PHAsset.fetchAssets(with: .video, options: opts)
+        case .photo:
+            fetchResult = PHAsset.fetchAssets(with: .image, options: opts)
+        case nil:
+            fetchResult = PHAsset.fetchAssets(with: opts)
+        }
+        scanVersion += 1
     }
 
     /// 网格：3 列满贴（间距 1pt，与 VideoDuck 一致）；扫描未完成时已扫到的照样显示
@@ -337,7 +369,7 @@ struct LibraryPickerView: View {
         if let cached = displayCache, cachedKey == cacheKey {
             return cached
         }
-        var list = assets
+        var list = scannedAssets
         if sizeFilterBytes > 0 {
             list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
         }
@@ -488,7 +520,7 @@ struct LibraryPickerView: View {
 
     private var bottomSummary: String {
         if allPicked.isEmpty {
-            return assets.count > 0 ? "共 \(assets.count) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
+            return assetCount > 0 ? "共 \(assetCount) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
         }
         return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }
@@ -504,28 +536,10 @@ struct LibraryPickerView: View {
 
     private func refreshIfAuthorized() {
         guard authStatus == .authorized || authStatus == .limited else { return }
-        guard assets.isEmpty else { return }
-        guard !isLoadingAssets else { return }
-        isLoadingAssets = true
-        Task { @MainActor in
-            // 后台全量校准（主 Actor 异步，不卡 UI——PHFetch 枚举本身在后台线程执行）
-            let fresh = await Task.detached(priority: .userInitiated) {
-                MediaLibrary.fetchAssets(filter: nil)
-            }.value
-            guard !fresh.isEmpty else {
-                isLoadingAssets = false
-                return
-            }
-            // 持久化快照（JSON）存在则只保留快照里已有的（增量加载更快），否则全量
-            let snap = MediaLibrary.loadAssetSnapshot(filter: nil)
-            let finalList = snap.isEmpty ? fresh : Array(fresh)
-            assets = finalList
-            scanVersion += 1
-            renderCount = 120
-            isLoadingAssets = false
-            DuckLog.compress.info("素材加载完成: \(finalList.count) 条")
-            scanSizes()
-        }
+        guard fetchResult == nil else { return }
+        reloadFetchResult()
+        compressMarks = SizeScanCache.loadMarks()
+        scanSizes()
     }
 
     /// 大小扫描：后台线程分批（每 40 个）回传，网格与筛选渐进更新，不再卡死主线程
@@ -535,7 +549,10 @@ struct LibraryPickerView: View {
     /// 大小扫描：持久缓存优先，静默后台进行（网格即时显示，大小逐格原位补上）。
     /// 相册标记未变 → 直接复用缓存，零扫描；变了 → 缓存打底只实扫缺失项，扫完写回。
     private func scanSizes() {
-        let snapshot = assets
+        var snapshot: [PHAsset] = []
+        fetchResult?.enumerateObjects { asset, _, _ in
+            snapshot.append(asset)
+        }
 
         let store = SizeScanCache.load()
         let cachedTokenMatch = store.modToken == SizeScanCache.currentToken()
