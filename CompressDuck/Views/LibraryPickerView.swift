@@ -503,32 +503,27 @@ struct LibraryPickerView: View {
 
     private func refreshIfAuthorized() {
         guard authStatus == .authorized || authStatus == .limited else { return }
-        if assets.isEmpty {
-            // 1) 持久化快照：后台加载（withLocalIdentifiers 2.9 万 id 在主线程需 ~1s，必须移出）
-            //    加载完成前显示空网格骨架，完成后立即渲染
-            compressMarks = SizeScanCache.loadMarks()
-            Task.detached(priority: .userInitiated) {
-                let snap = MediaLibrary.loadAssetSnapshot(filter: filter)
-                await MainActor.run {
-                    if !snap.isEmpty {
-                        self.assets = snap
-                        self.scanVersion += 1
-                    }
-                    self.scanSizes()
-                }
+        guard assets.isEmpty else { return }
+        guard !isLoadingAssets else { return }
+        isLoadingAssets = true
+        Task { @MainActor in
+            // 后台全量校准（主 Actor 异步，不卡 UI——PHFetch 枚举本身在后台线程执行）
+            let fresh = await Task.detached(priority: .userInitiated) {
+                MediaLibrary.fetchAssets(filter: nil)
+            }.value
+            guard !fresh.isEmpty else {
+                isLoadingAssets = false
+                return
             }
-            // 2) 后台全量校准：以 fresh 为准无条件更新（消除快照过期导致的"永久 0 个文件"）
-            Task.detached(priority: .userInitiated) {
-                let fresh = MediaLibrary.fetchAssets(filter: nil)
-                await MainActor.run {
-                    if self.assets.map({ $0.localIdentifier }) != fresh.map({ $0.localIdentifier }) {
-                        self.assets = fresh
-                        self.scanVersion += 1
-                        self.renderCount = 120
-                    }
-                }
-                MediaLibrary.refreshAssetSnapshot()
-            }
+            // 持久化快照（JSON）存在则只保留快照里已有的（增量加载更快），否则全量
+            let snap = MediaLibrary.loadAssetSnapshot(filter: nil)
+            let finalList = snap.isEmpty ? fresh : Array(fresh)
+            assets = finalList
+            scanVersion += 1
+            renderCount = 120
+            isLoadingAssets = false
+            DuckLog.compress.info("素材加载完成: \(finalList.count) 条")
+            scanSizes()
         }
     }
 
