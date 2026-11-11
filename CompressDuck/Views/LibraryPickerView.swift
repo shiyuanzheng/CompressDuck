@@ -138,13 +138,17 @@ struct LibraryPickerView: View {
 
     @ViewBuilder
     private var rootContent: some View {
-        if authStatus == .authorized || authStatus == .limited {
-            content
-        } else if authStatus == .notDetermined {
-            permissionView(isDenied: false)
-        } else {
-            permissionView(isDenied: true)
+        Group {
+            if authStatus == .authorized || authStatus == .limited {
+                content
+            } else if authStatus == .notDetermined {
+                permissionView(isDenied: false)
+            } else {
+                permissionView(isDenied: true)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Duck.paper.ignoresSafeArea())
     }
 
     @ToolbarContentBuilder
@@ -409,6 +413,7 @@ struct LibraryPickerView: View {
                 .padding(.horizontal, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Duck.paper.ignoresSafeArea())
     }
 
     private func permissionView(isDenied: Bool) -> some View {
@@ -506,13 +511,14 @@ struct LibraryPickerView: View {
             }
             compressMarks = SizeScanCache.loadMarks()
             scanSizes()
-            // 2) 后台全量校准（快照缺失/过期时补齐；2.9 万枚举不再阻塞首帧）
+            // 2) 后台全量校准：以 fresh 为准无条件更新（消除快照过期导致的"永久 0 个文件"）
             Task.detached(priority: .userInitiated) {
                 let fresh = MediaLibrary.fetchAssets(filter: nil)
                 await MainActor.run {
-                    if self.assets.isEmpty || self.assets.count != fresh.count {
+                    if self.assets.map({ $0.localIdentifier }) != fresh.map({ $0.localIdentifier }) {
                         self.assets = fresh
                         self.scanVersion += 1
+                        self.renderCount = 120
                     }
                 }
                 MediaLibrary.refreshAssetSnapshot()

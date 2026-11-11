@@ -42,16 +42,23 @@ enum MediaLibrary {
     /// 同步读取持久化快照（毫秒级），供页面打开立即渲染
     static func loadAssetSnapshot(filter: MediaKind?) -> [PHAsset] {
         guard let data = try? Data(contentsOf: snapshotURL),
-              let entries = try? JSONDecoder().decode([AssetSnapshotEntry].self, from: data) else {
+              let entries = try? JSONDecoder().decode([AssetSnapshotEntry].self, from: data),
+              !entries.isEmpty else {
             return []
+        }
+        // 批量查询（一次 PHFetch），禁止逐 id 查 2.9 万次
+        let ids = entries.map { $0.id }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var byID: [String: PHAsset] = [:]
+        fetched.enumerateObjects { asset, _, _ in
+            byID[asset.localIdentifier] = asset
         }
         var assets: [PHAsset] = []
         for e in entries {
-            if let a = lookupAsset(id: e.id) {
-                if filter == .video && a.mediaType != .video { continue }
-                if filter == .photo && a.mediaType != .image { continue }
-                assets.append(a)
-            }
+            guard let a = byID[e.id] else { continue }  // 保持快照顺序
+            if filter == .video && a.mediaType != .video { continue }
+            if filter == .photo && a.mediaType != .image { continue }
+            assets.append(a)
         }
         return assets
     }
