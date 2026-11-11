@@ -508,6 +508,7 @@ struct LibraryPickerView: View {
             let snap = MediaLibrary.loadAssetSnapshot(filter: filter)
             if !snap.isEmpty {
                 assets = snap
+                scanVersion += 1   // 强制 displayAssets 缓存失效，网格立即重算
             }
             compressMarks = SizeScanCache.loadMarks()
             scanSizes()

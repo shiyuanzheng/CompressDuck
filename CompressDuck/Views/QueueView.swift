@@ -4,6 +4,7 @@ import Photos
 /// 压缩队列与结果页：实时进度、取消、保存、批量删原片提示
 struct QueueView: View {
     var onFinish: () -> Void
+    @State private var showDeleteModal = false
 
     @Environment(QueueManager.self) private var queue
 
@@ -40,6 +41,24 @@ struct QueueView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
+            .onChange(of: queue.allFinished) { _, finished in
+                if finished && !queue.replaceableJobs.isEmpty && !queue.deletePromptDismissed {
+                    // 延迟 0.8s：先让"嘎！搞定"完成态渲染完成再弹模态
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        showDeleteModal = true
+                    }
+                }
+            }
+            .alert("删除原片？", isPresented: $showDeleteModal) {
+                Button("删除 \(queue.replaceableJobs.count) 个原片", role: .destructive) {
+                    Task { await queue.deleteOriginalsForDoneJobs() }
+                }
+                Button("保留原片", role: .cancel) {
+                    queue.deletePromptDismissed = true
+                }
+            } message: {
+                Text("压缩件已保存到相册。删除原片可再省 \(Fmt.bytes(queue.replaceableBytes))，系统将弹出最终确认，删除后无法恢复。")
+            }
         }
         // 允许下滑返回首页：压缩后台继续，首页“任务进行中”卡片随时可回——不再强制锁死（消除割裂感）
     }

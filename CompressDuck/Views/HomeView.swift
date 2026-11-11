@@ -272,6 +272,7 @@ struct HomeView: View {
     }
     private func startCompression(picked: [PickedItem], options: CompressionOptions) {
         guard !picked.isEmpty else { return }
+        queue.beginNewSession()   // 新会话：清掉上一轮已完成任务的展示（运行中的不动）
         var newRecords: [CompressionRecord] = []
         for p in picked {
             let r = CompressionRecord(

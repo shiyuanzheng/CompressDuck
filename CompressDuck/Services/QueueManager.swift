@@ -621,6 +621,13 @@ final class QueueManager {
     /// 离开任务页时清理：未保存的输出文件一并删除
     /// 离开任务页时清理：只清已完成任务的未保存输出，失败/取消的记录保留在历史里。
     /// 有运行中/排队任务时不清空（避免并发 runJob 的 index 失效）
+    /// 开始新一批压缩：清掉上一轮已完成/失败/跳过任务的展示（运行中的保留继续跑）
+    func beginNewSession() {
+        jobs.removeAll { !$0.isBusy }   // 只保留 busy（正在执行/排队）
+        deletePromptDismissed = false
+        saveContext()
+    }
+
     func clearFinished() {
         for job in jobs {
             if job.phase == .done && job.savedLocalID == nil, let url = job.outputURL {
