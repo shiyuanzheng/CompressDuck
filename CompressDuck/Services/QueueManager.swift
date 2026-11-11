@@ -461,6 +461,9 @@ final class QueueManager {
                 creationDate: creationDate
             )
             jobs[index].record.outputAssetLocalID = newID
+            // Job.savedLocalID 必须同步赋值：replaceableJobs/replaceOriginal 都以它为前提，
+            // 之前从未赋值 → 删除原片提示永远不弹、单项替换永远静默跳过删除
+            jobs[index].savedLocalID = newID
             try? FileManager.default.removeItem(at: url)
             jobs[index].outputURL = nil
             jobs[index].phase = .done

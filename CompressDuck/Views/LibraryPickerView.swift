@@ -187,7 +187,9 @@ struct LibraryPickerView: View {
             if !pickedFiles.isEmpty {
                 fileSection
             }
-            if assetCount == 0 {
+            if fetchResult == nil {
+                loadingView
+            } else if assetCount == 0 {
                 emptyView
             } else {
                 grid
@@ -318,22 +320,9 @@ struct LibraryPickerView: View {
 
     /// 按 filter 重建 fetchResult（惰性集合，瞬时完成）
     private func reloadFetchResult() {
-        let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.wantsIncrementalChangeDetails = false
-        switch filter {
-        case .video:
-            fetchResult = PHAsset.fetchAssets(with: .video, options: opts)
-        case .photo:
-            fetchResult = PHAsset.fetchAssets(with: .image, options: opts)
-        case nil:
-            fetchResult = PHAsset.fetchAssets(with: opts)
-        }
-        var idx: [String: PHAsset] = [:]
-        fetchResult?.enumerateObjects { asset, _, _ in
-            idx[asset.localIdentifier] = asset
-        }
-        assetIndexByID = idx
+        // app 级共享缓存：sheet 重复打开直接复用（第二次进入秒开的关键）
+        fetchResult = MediaLibrary.sharedFetchResult(filter: filter)
+        assetIndexByID = MediaLibrary.sharedAssetIndex(filter: filter)
         rebuildDisplayList()
     }
 
@@ -429,6 +418,18 @@ struct LibraryPickerView: View {
         .padding(.top, 6)
     }
 
+    /// 加载态：fetchResult 尚未就绪（首帧到 prepare 完成之间），全出血铺满
+    private var loadingView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text("正在整理相册…")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Duck.paper.ignoresSafeArea())
+    }
+
     private var emptyView: some View {
         VStack(spacing: 10) {
             Text("🦆")
@@ -439,7 +440,8 @@ struct LibraryPickerView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 320)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Duck.paper.ignoresSafeArea())
     }
 
     private var permissionView: some View {
