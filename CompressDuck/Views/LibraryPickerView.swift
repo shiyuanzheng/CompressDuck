@@ -57,27 +57,15 @@ struct LibraryPickerView: View {
     /// true = sheet 内容已切换为队列页（原位替换，无 present/dismiss 竞态）
     @State private var showQueuePage = false
 
-    /// 网格不再等扫描：全部素材立即显示（未扫描项大小暂为空，扫到后原位补上）
-    private var scannedAssets: [PHAsset] {
-        var list: [PHAsset] = []
-        fetchResult?.enumerateObjects { asset, _, _ in
-            list.append(asset)
-        }
-        return list
-    }
-
     private var selectedSet: Set<String> {
         Set(selectedOrder)
     }
 
-    /// localIdentifier -> PHAsset 索引（fetchResult 枚举一次建立）
-    private var assetIndex: [String: PHAsset] {
-        var idx: [String: PHAsset] = [:]
-        fetchResult?.enumerateObjects { asset, _, _ in
-            idx[asset.localIdentifier] = asset
-        }
-        return idx
-    }
+    /// localIdentifier -> PHAsset 索引（@State 缓存：仅在 fetchResult 重建时重建一次）
+    /// 之前是计算属性——body 每次求值都枚举 2.9 万项建字典，allPicked 一处 body 引用 9 次，
+    /// 扫描期 58 次批更新 × 9 次 × 2.9 万枚举，交互与首开都会被拖死
+    @State private var assetIndexByID: [String: PHAsset] = [:]
+    private var assetIndex: [String: PHAsset] { assetIndexByID }
 
     private var picked: [PickedItem] {
         let idx = assetIndex
@@ -341,6 +329,11 @@ struct LibraryPickerView: View {
         case nil:
             fetchResult = PHAsset.fetchAssets(with: opts)
         }
+        var idx: [String: PHAsset] = [:]
+        fetchResult?.enumerateObjects { asset, _, _ in
+            idx[asset.localIdentifier] = asset
+        }
+        assetIndexByID = idx
         rebuildDisplayList()
     }
 
@@ -392,13 +385,16 @@ struct LibraryPickerView: View {
         }
         switch sort {
         case .timeDesc:
-            list.sort { a, b in (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast) }
+            // fetchResult 已按 creationDate 降序——直接采用，零排序（29k 项比较器排序会拖死主线程）
+            break
         case .timeAsc:
-            list.sort { a, b in (a.creationDate ?? .distantPast) < (b.creationDate ?? .distantPast) }
-        case .sizeDesc:
-            list.sort { a, b in (sizes[a.localIdentifier] ?? -1) > (sizes[b.localIdentifier] ?? -1) }
-        case .sizeAsc:
-            list.sort { a, b in (sizes[a.localIdentifier] ?? .max) < (sizes[b.localIdentifier] ?? .max) }
+            list.reverse()
+        case .sizeDesc, .sizeAsc:
+            // 排序键预计算成元组：比较器里不碰 PHAsset 惰性属性（每次访问都走 PhotoKit）
+            let desc = (sort == .sizeDesc)
+            var keyed = list.map { a in (a, sizes[a.localIdentifier] ?? (desc ? Int64(-1) : Int64.max)) }
+            keyed.sort { desc ? $0.1 > $1.1 : $0.1 < $1.1 }
+            list = keyed.map { $0.0 }
         }
         displayAssets = list
     }
@@ -567,11 +563,13 @@ struct LibraryPickerView: View {
             snapshot.append(asset)
         }
 
-        let store = SizeScanCache.load()
+        Task { @MainActor in
+        // 缓存读取放后台：2.9 万条 JSON 解码约 100-400ms，不放主线程（首开"卡很久"元凶之一）
+        let store = await Task.detached(priority: .userInitiated) { SizeScanCache.load() }.value
         let cachedTokenMatch = store.modToken == SizeScanCache.currentToken()
         let cached = store.entries
 
-        // 缓存打底（同步，瞬时）
+        // 缓存打底（主线程只做字典合并，毫秒级）
         if !cached.isEmpty {
             var bootS: [String: Int64] = [:]
             var bootN: [String: String] = [:]
@@ -614,7 +612,11 @@ struct LibraryPickerView: View {
                     await MainActor.run {
                         self.sizes.merge(batchS) { _, new in new }
                         self.names.merge(batchN) { _, new in new }
-                        self.rebuildDisplayList()
+                        // 仅当排序/筛选依赖大小时才全量重排；时间排序下 sizes 是 @State，
+                        // 可见格子会自动原位更新——每批重排 2.9 万项正是首开卡死的元凶
+                        if self.sort == .sizeDesc || self.sort == .sizeAsc || self.sizeFilterBytes > 0 {
+                            self.rebuildDisplayList()
+                        }
                     }
                 }
             }
@@ -635,6 +637,7 @@ struct LibraryPickerView: View {
                 self.names.merge(finalN) { _, new in new }
                 self.rebuildDisplayList()
             }
+        }
         }
     }
 
