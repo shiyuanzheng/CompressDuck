@@ -86,7 +86,7 @@ struct HistoryView: View {
                     Chart(weeklyChart.weeks, id: \.label) { item in
                         BarMark(
                             x: .value("周", item.label),
-                            y: .value(unit, item.value)
+                            y: .value("节省", item.value)
                         )
                         .foregroundStyle(Color.accentColor)
                         .cornerRadius(4)
