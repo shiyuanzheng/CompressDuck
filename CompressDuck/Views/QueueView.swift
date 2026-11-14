@@ -43,8 +43,14 @@ struct QueueView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(queue.allFinished ? "完成" : "后台运行") { onFinish() }
-                        .foregroundStyle(Duck.yellowDeep)
+                    Button(queue.allFinished ? "完成" : "后台运行") {
+                        // 用户明确要离开时才请求通知权限（入队时无上下文的弹窗体验差）
+                        if !queue.allFinished {
+                            queue.requestNotificationPermissionIfNeeded()
+                        }
+                        onFinish()
+                    }
+                    .foregroundStyle(Duck.yellowDeep)
                 }
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
@@ -350,23 +356,25 @@ extension JobRow {
         case .done:
             HStack(spacing: 10) {
                 if job.savedLocalID == nil, let url = job.outputURL {
-                    ShareLink(item: url) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                if job.outputURL != nil {
+                    // 未保存行收敛为"对比 + ··· 菜单（分享/保存）"，不再三按钮并排
                     Button("对比") { showCompare = true }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                }
-                if job.savedLocalID == nil, job.outputURL != nil {
-                    Button("保存") { onSave() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
-                if job.savedLocalID != nil {
+                    Menu {
+                        ShareLink(item: url) {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            onSave()
+                        } label: {
+                            Label("保存到相册", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else if job.savedLocalID != nil {
                     if job.record.replacedOriginal {
                         TagBadge("已替换", Duck.orange)
                     } else {

@@ -54,6 +54,7 @@ struct LibraryPickerView: View {
     @State private var renderCount = 120
     @State private var scanVersion = 0
     @State private var shareSelected = false
+    @State private var shareLimitReached = false
     /// true = sheet 内容已切换为队列页（原位替换，无 present/dismiss 竞态）
     @State private var showQueuePage = false
 
@@ -113,6 +114,11 @@ struct LibraryPickerView: View {
                 Button("知道了", role: .cancel) {}
             } message: {
                 Text("已选中前 500 项。想清理更多，请先用大小筛选缩小范围，再分批处理。")
+            }
+            .alert("一次最多分享 100 项", isPresented: $shareLimitReached) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("素材太多，需要先把每一项拷出临时文件，系统分享面板会扛不住。请分批分享。")
             }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items, options in
@@ -477,7 +483,11 @@ struct LibraryPickerView: View {
                     .foregroundStyle(Duck.ink)
                 Spacer()
                 Button {
-                    shareSelected = true
+                    if allPicked.count > Self.shareLimit {
+                        shareLimitReached = true
+                    } else {
+                        shareSelected = true
+                    }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 20))
@@ -657,6 +667,9 @@ struct LibraryPickerView: View {
 
     /// 全选上限：超过 500 项时网格渲染与压缩队列都会卡顿；超限只选前 500 并提示
     static let selectAllLimit = 500
+
+    /// 分享上限：MediaShareSheet 需把每项拷出临时文件，太多会拖垮拷贝与系统分享面板
+    static let shareLimit = 100
 
     private func selectAllFiltered() {
         DuckFeedback.light()

@@ -185,7 +185,8 @@ final class QueueManager {
             }
             jobs.append(job)
         }
-        requestNotificationPermissionIfNeeded()
+        // 通知权限不再在入队时请求（无上下文的系统弹窗体验差），
+        // 改为用户点"后台运行"离开时请求（QueueView），此刻通知才真正有用
         saveContext()
         startIfNeeded()
     }
