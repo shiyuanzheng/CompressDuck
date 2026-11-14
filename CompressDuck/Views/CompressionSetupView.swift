@@ -381,7 +381,8 @@ struct CompressionSetupView: View {
                         .tint(Duck.ink)
                 }
                 Text(isStarting ? "正在添加任务…" : "开始压缩（\(items.count) 项 · 预计输出 ≈ \(Fmt.bytes(estimate))）")
-                    .fixedSize()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
         }
         .buttonStyle(DuckPrimaryButtonStyle())

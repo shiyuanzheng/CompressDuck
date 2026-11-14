@@ -14,8 +14,8 @@ enum VideoCompressor {
             if eff > 2160 { return AVAssetExportPresetHEVCHighestQuality }
             if eff >= 2160 { return AVAssetExportPresetHEVC3840x2160 }
             if eff >= 1080 { return AVAssetExportPresetHEVC1920x1080 }
-            if eff >= 720 { return AVAssetExportPresetHEVC1920x1080 }
-            return AVAssetExportPresetHEVC1920x1080
+            if eff >= 720 { return AVAssetExportPresetHEVC1280x720 }
+            return AVAssetExportPresetHEVC640x480
         }
         if eff > 1080 { return AVAssetExportPresetHighestQuality }
         if eff >= 1080 { return AVAssetExportPreset1920x1080 }

@@ -43,7 +43,10 @@ enum PhotoCompressor {
                 throw CompressionError.encodeFailed
             }
             var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
-            props[kCGImageDestinationLossyCompressionQuality] = options.tier.photoQuality
+            // 缩放路径同样尊重用户滑杆细调（此前误用档位默认值，细调被静默忽略）
+            props[kCGImageDestinationLossyCompressionQuality] = effectiveQuality(options)
+            // 缩略图已应用 EXIF 方向（transform: true），原方向标签会导致二次旋转——重置为 1(UP)
+            props[kCGImagePropertyOrientation] = 1
             CGImageDestinationAddImage(dest, bitmap, props as CFDictionary)
         }
 

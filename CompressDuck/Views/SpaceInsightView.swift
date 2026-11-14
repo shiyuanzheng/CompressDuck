@@ -142,7 +142,9 @@ struct SpaceInsightView: View {
     private var bottomBar: some View {
         HStack {
             Text("已选 \(selectedItems.count) 项 · 共 \(Fmt.bytes(selectedTotal))")
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer()
             Button {
                 pendingItems = selectedItems

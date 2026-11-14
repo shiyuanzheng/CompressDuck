@@ -479,6 +479,8 @@ struct LibraryPickerView: View {
                 Text(bottomSummary)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
                 Button {
                     if allPicked.count > Self.shareLimit {
@@ -502,14 +504,14 @@ struct LibraryPickerView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(.body, design: .rounded).weight(.bold))
+                            .font(.system(.headline, design: .rounded).weight(.bold))
                         Text("下一步")
-                            .font(.system(.body, design: .rounded).weight(.bold))
+                            .font(.system(.headline, design: .rounded).weight(.bold))
                             .fixedSize()
                     }
                         .foregroundStyle(allPicked.isEmpty ? Duck.muted : Duck.ink)
                         .padding(.horizontal, 26)
-                        .padding(.vertical, 13)
+                        .padding(.vertical, 15)
                         .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.yellow))
                 }
                 .buttonStyle(SquishButtonStyle())

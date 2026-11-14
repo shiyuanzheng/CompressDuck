@@ -121,13 +121,8 @@ struct HomeView: View {
                 showPicker = true
             } label: {
                 Label("选择视频和照片", systemImage: "arrow.down.circle.fill")
-                    .font(.system(.body, design: .rounded).weight(.bold))
-                    .foregroundStyle(Duck.ink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .background(Capsule().fill(Duck.yellow))
             }
-            .buttonStyle(SquishButtonStyle())
+            .buttonStyle(DuckPrimaryButtonStyle())
             Button {
                 showInsight = true
             } label: {
