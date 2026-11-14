@@ -167,8 +167,8 @@ final class QueueManager {
 
     func enqueue(records: [CompressionRecord]) {
         // 防重复：同一素材（assetLocalID 或源文件路径）不允许重复入队（防连点）。
-        // 已取消的任务原位复活（首页"继续"重新入队），运行中/已完成的照旧跳过。
-        for r in records where r.status == .pending || r.status == .running {
+        // 已取消的任务原位复活（重新压缩入口），运行中/已完成的照旧跳过。
+        for r in records where r.status == .pending || r.status == .running || r.status == .canceled {
             if let idx = jobs.firstIndex(where: { j in
                 (!r.assetLocalID.isEmpty && j.record.assetLocalID == r.assetLocalID)
                     || ((r.sourceFilePath ?? "").isEmpty == false && j.record.sourceFilePath == r.sourceFilePath)
@@ -176,6 +176,7 @@ final class QueueManager {
                 if jobs[idx].phase == .canceled {
                     jobs[idx].phase = .waiting
                     jobs[idx].progress = 0
+                    jobs[idx].record.statusRaw = JobStatus.pending.rawValue
                 }
                 continue
             }
@@ -251,7 +252,8 @@ final class QueueManager {
         do {
             try await runJobOnce(index: index)
         } catch is CancellationError {
-            jobs[index].record.statusRaw = JobStatus.pending.rawValue
+            // 用户主动取消：落库为 canceled，断点续压与首页"未完成"提醒都不再纠缠
+            jobs[index].record.statusRaw = JobStatus.canceled.rawValue
             jobs[index].record.errorText = nil
             jobs[index].phase = .canceled
             saveContext()
@@ -546,7 +548,7 @@ final class QueueManager {
     func cancel(id: UUID) {
         guard let idx = jobs.firstIndex(where: { j in j.id == id }) else { return }
         if jobs[idx].phase == .waiting {
-            jobs[idx].record.statusRaw = JobStatus.pending.rawValue
+            jobs[idx].record.statusRaw = JobStatus.canceled.rawValue
             jobs[idx].phase = .canceled
         } else {
             jobs[idx].cancelFlag?.cancel()
@@ -555,7 +557,7 @@ final class QueueManager {
     func cancelAll() {
         DuckFeedback.medium()
         for i in jobs.indices where jobs[i].phase == .waiting {
-            jobs[i].record.statusRaw = JobStatus.pending.rawValue
+            jobs[i].record.statusRaw = JobStatus.canceled.rawValue
             jobs[i].phase = .canceled
         }
         for i in jobs.indices {
@@ -744,7 +746,8 @@ final class QueueManager {
             DuckLog.compress.info("任务完成: \(record.filename) \(record.inputBytes)->\(record.outputBytes)")
             saveContext()
         } catch is CancellationError {
-            record.statusRaw = JobStatus.pending.rawValue
+            // 用户主动取消：落库为 canceled（同 runJob 的取消语义）
+            record.statusRaw = JobStatus.canceled.rawValue
             record.errorText = nil
             jobs[index].phase = .canceled
             saveContext()

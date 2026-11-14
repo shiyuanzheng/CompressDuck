@@ -130,12 +130,27 @@ struct HomeView: View {
             Button {
                 showInsight = true
             } label: {
-                Text("空间洞察，找出最大的文件")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Duck.yellowDeep)
+                HStack(spacing: 12) {
+                    Image(systemName: "chart.bar.doc.horizontal")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Duck.yellowDeep)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("空间洞察")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Duck.ink)
+                        Text("找出相册里最占空间的文件")
+                            .font(.caption)
+                            .foregroundStyle(Duck.muted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Duck.muted)
+                }
+                .padding(14)
+                .duckCard()
             }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
+            .buttonStyle(SquishButtonStyle())
             .padding(.top, 14)
             Label("全程在本机处理，不联网，无广告", systemImage: "lock.shield")
                 .font(.caption)

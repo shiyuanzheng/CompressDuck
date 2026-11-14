@@ -4,10 +4,7 @@ import Photos
 /// 压缩队列与结果页：实时进度、取消、保存、批量删原片提示
 struct QueueView: View {
     var onFinish: () -> Void
-    @State private var showDeleteModal = false
     @State private var confirmFinish = false
-    /// 防止 .task 与 onChange 双通道重复调度弹窗
-    @State private var deletePromptScheduled = false
 
     @Environment(QueueManager.self) private var queue
 
@@ -54,20 +51,7 @@ struct QueueView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
-            .onChange(of: queue.allFinished) { _, finished in
-                if finished { promptDeleteIfFinished() }
-            }
-            .task { promptDeleteIfFinished() }
-            .alert("删除原片？", isPresented: $showDeleteModal) {
-                Button("删除 \(queue.replaceableJobs.count) 个原片", role: .destructive) {
-                    Task { await queue.deleteOriginalsForDoneJobs() }
-                }
-                Button("保留原片", role: .cancel) {
-                    queue.deletePromptDismissed = true
-                }
-            } message: {
-                Text("压缩件已保存到相册。删除原片可再省 \(Fmt.bytes(queue.replaceableBytes))，系统将弹出最终确认，删除后无法恢复。")
-            }
+            // 删原片提示只走 inline 卡（不打断查看结果）；modal 双通道已移除
             .confirmationDialog(
                 "有 \(queue.unsavedJobs.count) 个文件未保存到相册",
                 isPresented: $confirmFinish,
@@ -87,18 +71,6 @@ struct QueueView: View {
             }
         }
         // 允许下滑返回首页：压缩后台继续，首页“任务进行中”卡片随时可回——不再强制锁死（消除割裂感）
-
-    }
-    /// 删除提示双通道：入场即查（覆盖"到达时已全部完成"），完成翻转时再查（覆盖在场观看）。
-    private func promptDeleteIfFinished() {
-        guard !deletePromptScheduled else { return }
-        guard queue.allFinished, !queue.deletePromptDismissed, !queue.replaceableJobs.isEmpty else { return }
-        deletePromptScheduled = true
-        // 延迟 0.8s：先让"嘎！搞定"完成态渲染完成再弹模态
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            guard queue.allFinished, !queue.deletePromptDismissed else { return }
-            showDeleteModal = true
-        }
 
     }
 
@@ -287,7 +259,8 @@ struct QueueView: View {
                 QualityCompareView(
                     originalAsset: job.asset,
                     originalFileURL: job.fileURL,
-                    compressedURL: job.outputURL ?? URL(fileURLWithPath: "")
+                    compressedURL: job.outputURL ?? URL(fileURLWithPath: ""),
+                    savedAssetID: job.savedLocalID
                 )
             }
             .confirmationDialog(
@@ -378,6 +351,10 @@ extension JobRow {
                     if job.record.replacedOriginal {
                         TagBadge("已替换", Duck.orange)
                     } else {
+                        // 已入库行：对比恢复可用（从相册取压缩件），删原片前可先验货
+                        Button("对比") { showCompare = true }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         Button("替换原片…") { confirmReplace = true }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -409,6 +386,8 @@ struct QualityCompareView: View {
     let originalAsset: PHAsset?
     let originalFileURL: URL?
     let compressedURL: URL
+    /// 压缩件已入库时传 savedLocalID：从相册取压缩件（保存后 outputURL 已清空，只能走相册）
+    var savedAssetID: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var originalImage: UIImage?
@@ -486,9 +465,17 @@ struct QualityCompareView: View {
                 }
             }
         }
-        MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 900, height: 900)) { img in
-            Task { @MainActor in
-                compressedImage = img
+        if let savedID = savedAssetID, let asset = MediaLibrary.lookupAsset(id: savedID) {
+            MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 900, height: 900)) { img in
+                Task { @MainActor in
+                    compressedImage = img
+                }
+            }
+        } else {
+            MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 900, height: 900)) { img in
+                Task { @MainActor in
+                    compressedImage = img
+                }
             }
         }
     }

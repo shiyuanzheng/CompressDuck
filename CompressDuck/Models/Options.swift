@@ -13,6 +13,7 @@ enum JobStatus: String {
     case done
     case skipped
     case failed
+    case canceled   // 用户主动取消：不参与断点续压，历史页可手动"重新压缩"
 }
 
 // MARK: - 压缩档位（参考 VideoDuck 的 High / Medium / Low，让三档"真的不一样"）

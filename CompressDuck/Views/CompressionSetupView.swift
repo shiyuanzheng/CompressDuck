@@ -101,9 +101,7 @@ struct CompressionSetupView: View {
                 VStack(spacing: 14) {
                     summaryHeader
                     modeSection
-                    if hasPhotos {
-                        qualitySlider
-                    }
+                    tierCards
                     advancedSection
                     if hasLivePhotos {
                         livePhotoNote
@@ -228,11 +226,6 @@ struct CompressionSetupView: View {
             )
             .tint(Color.accentColor)
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
     }
 
     private var tierCards: some View {
@@ -303,6 +296,10 @@ struct CompressionSetupView: View {
                 audioRow
                 Divider()
                 fpsRow
+                if hasPhotos {
+                    Divider()
+                    qualitySlider
+                }
             }
             .padding(.top, 10)
         } label: {

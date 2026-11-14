@@ -82,16 +82,16 @@ struct HistoryView: View {
             }
 
             Section("每周腾出空间") {
-                if weekly.count > 1 {
-                    Chart(weekly, id: \.label) { item in
+                if weeklyChart.weeks.contains(where: { $0.value > 0 }) {
+                    Chart(weeklyChart.weeks, id: \.label) { item in
                         BarMark(
                             x: .value("周", item.label),
-                            y: .value("GB", item.gb)
+                            y: .value(unit, item.value)
                         )
                         .foregroundStyle(Color.accentColor)
                         .cornerRadius(4)
                     }
-                    .chartYAxisLabel("GB")
+                    .chartYAxisLabel(weeklyChart.unit)
                     .frame(height: 140)
                     .listRowBackground(Color.clear)
                 } else {
@@ -117,6 +117,16 @@ struct HistoryView: View {
                                         retryRecord = r
                                     } label: {
                                         Label("重选文件", systemImage: "folder.badge.plus")
+                                    }
+                                    .tint(Duck.yellowDeep)
+                                }
+                                if r.status == .canceled {
+                                    Button {
+                                        r.statusRaw = JobStatus.pending.rawValue
+                                        try? modelContext.save()
+                                        QueueManager.sharedMain?.enqueue(records: [r])
+                                    } label: {
+                                        Label("重新压缩", systemImage: "arrow.clockwise")
                                     }
                                     .tint(Duck.yellowDeep)
                                 }
@@ -164,7 +174,8 @@ struct HistoryView: View {
         return Fmt.percent(ratio)
     }
 
-    private var weekly: [(label: String, gb: Double)] {
+    /// 周节省量：单位自适应（峰值 <500MB 用 MB，否则 GB），断档周补 0
+    private var weeklyChart: (weeks: [(label: String, value: Double)], unit: String) {
         let cal = Calendar.current
         var buckets: [Date: Int64] = [:]
         for r in doneRecords {
@@ -173,12 +184,18 @@ struct HistoryView: View {
         }
         let f = DateFormatter()
         f.dateFormat = "M/d"
-        // 最近 8 个自然周（含无数据的周，补 0），避免断档周被挤压导致趋势失真
-        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return [] }
-        return (0..<8).reversed().compactMap { w in
+        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return ([], "MB") }
+        let weeks = (0..<8).reversed().compactMap { w -> (date: Date, bytes: Int64)? in
             guard let start = cal.date(byAdding: .weekOfYear, value: -w, to: thisWeek) else { return nil }
-            return (label: f.string(from: start), gb: Double(buckets[start] ?? 0) / 1_000_000_000.0)
+            return (start, buckets[start] ?? 0)
         }
+        let useGB = (weeks.map(\.bytes).max() ?? 0) >= 500 * 1024 * 1024
+        let unit = useGB ? "GB" : "MB"
+        let weeksScaled = weeks.map { week in
+            (label: f.string(from: week.date),
+             value: useGB ? Double(week.bytes) / 1_000_000_000.0 : Double(week.bytes) / 1_000_000.0)
+        }
+        return (weeksScaled, unit)
     }
 
     private var groups: [(key: String, items: [CompressionRecord])] {
@@ -252,6 +269,8 @@ struct RecordRow: View {
             Text("待处理")
         case .running:
             Text("处理中")
+        case .canceled:
+            Text("已取消")
         }
     }
 
@@ -272,6 +291,8 @@ struct RecordRow: View {
             TagBadge("待处理", Duck.orange)
         case .running:
             TagBadge("处理中", Duck.orange)
+        case .canceled:
+            TagBadge("已取消", Duck.muted)
         }
     }
 }
