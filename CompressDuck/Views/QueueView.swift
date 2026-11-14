@@ -30,7 +30,7 @@ struct QueueView: View {
                     if queue.allFinished && !queue.deletePromptDismissed {
                         if !queue.replaceableJobs.isEmpty {
                             deletePromptCard
-                        } else if queue.unsavedJobs.isEmpty && queue.doneCount > 0 && queue.saveFailedCount > 0 {
+                        } else if queue.saveFailedCount > 0 {
                             saveFailedCard
                         }
                     }
@@ -84,12 +84,18 @@ struct QueueView: View {
                 let totalIn = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.inputBytes }
                 let totalOut = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.outputBytes }
                 let failed = queue.jobs.filter { $0.phase == .failed }.count
+                let canceled = queue.jobs.filter { $0.phase == .canceled }.count
                 Text("嘎！搞定 🎉")
                     .font(.title2.weight(.heavy))
                 Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(queue.freedThisSession))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text(failed > 0 ? "完成 \(queue.doneCount)/\(queue.jobs.count) · 失败 \(failed)" : "完成 \(queue.doneCount)/\(queue.jobs.count)")
+                let summary = [
+                    "完成 \(queue.doneCount)/\(queue.jobs.count)",
+                    failed > 0 ? "失败 \(failed)" : nil,
+                    canceled > 0 ? "取消 \(canceled)" : nil
+                ].compactMap { $0 }.joined(separator: " · ")
+                Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {

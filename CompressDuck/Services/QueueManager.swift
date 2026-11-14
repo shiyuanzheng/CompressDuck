@@ -50,7 +50,9 @@ final class QueueManager {
         }
 
         var isTerminal: Bool {
-            phase == .done || phase == .skipped || phase == .failed
+            // canceled 计入终态：否则"全部取消"后 allFinished 永远为 false，
+            // 队列页卡死在"压缩中"（进度停住、无完成出口）。record 仍是 pending，断点续压不受影响。
+            phase == .done || phase == .skipped || phase == .failed || phase == .canceled
         }
     }
 
@@ -115,9 +117,11 @@ final class QueueManager {
         }
     }
 
+    /// 保存失败的任务：压缩成功（outputURL 还在）但入库失败 → phase .failed
+    /// 与压缩失败（outputURL == nil）区分开
     var saveFailedCount: Int {
         jobs.filter { job in
-            job.phase == .done && job.savedLocalID == nil && job.record.errorText != nil
+            job.phase == .failed && job.outputURL != nil
         }.count
     }
 
@@ -162,13 +166,19 @@ final class QueueManager {
     // MARK: 入队与续压
 
     func enqueue(records: [CompressionRecord]) {
-        // 防重复：同一素材（assetLocalID 或源文件路径）不允许重复入队（防连点）
+        // 防重复：同一素材（assetLocalID 或源文件路径）不允许重复入队（防连点）。
+        // 已取消的任务原位复活（首页"继续"重新入队），运行中/已完成的照旧跳过。
         for r in records where r.status == .pending || r.status == .running {
-            let duplicate = jobs.contains { j in
+            if let idx = jobs.firstIndex(where: { j in
                 (!r.assetLocalID.isEmpty && j.record.assetLocalID == r.assetLocalID)
                     || ((r.sourceFilePath ?? "").isEmpty == false && j.record.sourceFilePath == r.sourceFilePath)
+            }) {
+                if jobs[idx].phase == .canceled {
+                    jobs[idx].phase = .waiting
+                    jobs[idx].progress = 0
+                }
+                continue
             }
-            if duplicate { continue }
             var job = Job(record: r)
             if let sp = r.sourceFilePath, !sp.isEmpty {
                 job.fileURL = URL(fileURLWithPath: sp)
@@ -613,6 +623,8 @@ final class QueueManager {
     }
 
     private func notifyCompletionIfUseful() {
+        // 用户主动取消过任务时不发"压缩完成"通知（取消是用户已知的状态，再报"完成"会误导）
+        guard !jobs.contains(where: { $0.phase == .canceled }) else { return }
         guard allFinished else { return }
         if UIApplication.shared.applicationState == .active {
             // 前台：触感 + 音效反馈
@@ -629,12 +641,15 @@ final class QueueManager {
     func requestNotificationPermissionIfNeeded() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
-    /// 离开任务页时清理：未保存的输出文件一并删除
-    /// 离开任务页时清理：只清已完成任务的未保存输出，失败/取消的记录保留在历史里。
-    /// 有运行中/排队任务时不清空（避免并发 runJob 的 index 失效）
     /// 开始新一批压缩：清掉上一轮已完成/失败/跳过任务的展示（运行中的保留继续跑）
+    /// 运行中绝对不动 jobs 数组：runJob 捕获的是下标，移除任何元素都会让后面
+    /// busy 任务的下标错位（进度/取消/完成状态写到错误任务上）。运行中只重置弹窗标记。
     func beginNewSession() {
-        jobs.removeAll { !$0.isBusy }   // 只保留 busy（正在执行/排队）
+        guard !isRunning else {
+            deletePromptDismissed = false
+            return
+        }
+        jobs.removeAll { !$0.isBusy }
         deletePromptDismissed = false
         saveContext()
     }
@@ -645,7 +660,8 @@ final class QueueManager {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        jobs.removeAll { $0.isBusy }  // 运行中任务保留（index 保护），其余清掉
+        // 运行中任务保留（index 保护），其余清掉；到达这里时必然 allFinished，实为清空
+        jobs.removeAll { !$0.isBusy }
         activeCancelFlag = nil
         deletePromptDismissed = false
     }
