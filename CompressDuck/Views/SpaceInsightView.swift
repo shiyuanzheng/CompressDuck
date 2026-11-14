@@ -12,6 +12,8 @@ struct SpaceInsightView: View {
     @State private var selected: Set<String> = []
     @State private var scanDone = false
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var showSetup = false
+    @State private var pendingItems: [PickedItem] = []
 
     private var topItems: [PickedItem] {
         assets
@@ -68,6 +70,12 @@ struct SpaceInsightView: View {
                 }
             }
             .task { load() }
+            .sheet(isPresented: $showSetup) {
+                CompressionSetupView(items: pendingItems) { items, options in
+                    showSetup = false
+                    onStart(items, options)
+                }
+            }
             .safeAreaInset(edge: .bottom) { bottomBar }
         }
     }
@@ -137,7 +145,8 @@ struct SpaceInsightView: View {
                 .font(.subheadline.weight(.semibold))
             Spacer()
             Button {
-                onStart(selectedItems, effectiveOptions)
+                pendingItems = selectedItems
+                showSetup = true
             } label: {
                 Text("压缩所选")
                     .font(.headline)
@@ -153,16 +162,6 @@ struct SpaceInsightView: View {
     }
 
 
-    /// 洞察页默认走用户上次保存的设置（与设置页初始值一致）
-    private var effectiveOptions: CompressionOptions {
-        let d = UserDefaults.standard
-        let tier = QualityTier(rawValue: d.string(forKey: SettingsKeys.defaultTier) ?? "") ?? .medium
-        let cap = ResolutionCap(rawValue: d.string(forKey: SettingsKeys.defaultCap) ?? "") ?? .original
-        let format = OutputFormat(rawValue: d.string(forKey: SettingsKeys.defaultFormat) ?? "") ?? .hevc
-        let audio = AudioOption(rawValue: d.string(forKey: SettingsKeys.defaultAudio) ?? "") ?? .keep
-        let fps = FpsCap(rawValue: d.string(forKey: SettingsKeys.defaultFps) ?? "") ?? .original
-        return CompressionOptions(tier: tier, cap: cap, format: format, audio: audio, fps: fps)
-    }
     private func toggle(_ id: String) {
         if selected.contains(id) {
             selected.remove(id)

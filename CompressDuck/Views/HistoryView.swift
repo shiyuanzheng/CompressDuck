@@ -173,8 +173,11 @@ struct HistoryView: View {
         }
         let f = DateFormatter()
         f.dateFormat = "M/d"
-        return buckets.keys.sorted().suffix(8).map { day in
-            (label: f.string(from: day), gb: Double(buckets[day] ?? 0) / 1_000_000_000.0)
+        // 最近 8 个自然周（含无数据的周，补 0），避免断档周被挤压导致趋势失真
+        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return [] }
+        return (0..<8).reversed().compactMap { w in
+            guard let start = cal.date(byAdding: .weekOfYear, value: -w, to: thisWeek) else { return nil }
+            return (label: f.string(from: start), gb: Double(buckets[start] ?? 0) / 1_000_000_000.0)
         }
     }
 

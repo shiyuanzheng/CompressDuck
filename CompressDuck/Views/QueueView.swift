@@ -5,6 +5,7 @@ import Photos
 struct QueueView: View {
     var onFinish: () -> Void
     @State private var showDeleteModal = false
+    @State private var confirmFinish = false
     /// 防止 .task 与 onChange 双通道重复调度弹窗
     @State private var deletePromptScheduled = false
 
@@ -61,6 +62,23 @@ struct QueueView: View {
             } message: {
                 Text("压缩件已保存到相册。删除原片可再省 \(Fmt.bytes(queue.replaceableBytes))，系统将弹出最终确认，删除后无法恢复。")
             }
+            .confirmationDialog(
+                "有 \(queue.unsavedJobs.count) 个文件未保存到相册",
+                isPresented: $confirmFinish,
+                titleVisibility: .visible
+            ) {
+                Button("保存并完成") {
+                    Task {
+                        await queue.saveAllUnsaved()
+                        // 个别保存失败时不结束：留在任务页重试保存（行内有失败标记）
+                        if queue.unsavedJobs.isEmpty { finishNow() }
+                    }
+                }
+                Button("丢弃未保存文件", role: .destructive) { finishNow() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("完成会清理未保存的压缩结果，无法恢复。")
+            }
         }
         // 允许下滑返回首页：压缩后台继续，首页“任务进行中”卡片随时可回——不再强制锁死（消除割裂感）
 
@@ -85,7 +103,7 @@ struct QueueView: View {
                 let totalOut = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.outputBytes }
                 let failed = queue.jobs.filter { $0.phase == .failed }.count
                 let canceled = queue.jobs.filter { $0.phase == .canceled }.count
-                Text("嘎！搞定 🎉")
+                Text(failed > 0 && queue.doneCount == 0 ? "嘎？没压成 🦆" : "嘎！搞定 🎉")
                     .font(.title2.weight(.heavy))
                 Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(queue.freedThisSession))")
                     .font(.subheadline)
@@ -186,8 +204,11 @@ struct QueueView: View {
                     .buttonStyle(.plain)
                 }
                 Button {
-                    queue.clearFinished()
-                    onFinish()
+                    if queue.unsavedJobs.isEmpty {
+                        finishNow()
+                    } else {
+                        confirmFinish = true
+                    }
                 } label: {
                     Text("完成")
                         .font(.subheadline.weight(.bold))
@@ -214,6 +235,12 @@ struct QueueView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)
+    }
+
+    /// 完成收尾：清列表并回首页（"完成"按钮在有未保存文件时先走确认弹窗）
+    private func finishNow() {
+        queue.clearFinished()
+        onFinish()
     }
 
 }

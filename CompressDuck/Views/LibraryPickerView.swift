@@ -61,28 +61,12 @@ struct LibraryPickerView: View {
         Set(selectedOrder)
     }
 
-    /// localIdentifier -> PHAsset 索引（@State 缓存：仅在 fetchResult 重建时重建一次）
-    /// 之前是计算属性——body 每次求值都枚举 2.9 万项建字典，allPicked 一处 body 引用 9 次，
-    /// 扫描期 58 次批更新 × 9 次 × 2.9 万枚举，交互与首开都会被拖死
-    @State private var assetIndexByID: [String: PHAsset] = [:]
-    private var assetIndex: [String: PHAsset] { assetIndexByID }
+    /// localIdentifier -> PickedItem（选中时快照）。跨筛选保留选择的关键：
+    /// 之前选中项经当前 filter 的 assetIndex 解析，切换类型筛选必然丢选择。
+    @State private var selectedItemsByID: [String: PickedItem] = [:]
 
     private var picked: [PickedItem] {
-        let idx = assetIndex
-        return selectedOrder.compactMap { id in
-            guard let asset = idx[id] else { return nil }
-            let name = names[id] ?? Fmt.defaultAssetName(asset)
-            return PickedItem(
-                id: id,
-                kind: asset.mediaType == .video ? .video : .photo,
-                size: sizes[id] ?? MediaLibrary.estimateAssetSize(asset),
-                filename: name,
-                asset: asset,
-                fileURL: nil,
-                duration: asset.mediaType == .video ? asset.duration : nil,
-                isLivePhoto: asset.playbackStyle == .livePhoto
-            )
-        }
+        selectedOrder.compactMap { selectedItemsByID[$0] }
     }
 
     private var allPicked: [PickedItem] {
@@ -260,6 +244,7 @@ struct LibraryPickerView: View {
                 if !selectedOrder.isEmpty {
                     Button(role: .destructive) {
                         selectedOrder.removeAll()
+                        selectedItemsByID.removeAll()
                     } label: {
                         Label("取消全部选择", systemImage: "xmark.circle")
                     }
@@ -313,8 +298,8 @@ struct LibraryPickerView: View {
             sizeFilterBytes = 0
         }
         renderCount = 120
-        // 切换类型：PHFetchResult 直接换数据源（惰性，瞬时）
-        selectedOrder.removeAll()
+        // 切换类型：PHFetchResult 直接换数据源（惰性，瞬时）。
+        // 选中项保留在 selectedItemsByID 里，跨筛选不清空（与系统相册多选一致）。
         reloadFetchResult()
     }
 
@@ -322,7 +307,6 @@ struct LibraryPickerView: View {
     private func reloadFetchResult() {
         // app 级共享缓存：sheet 重复打开直接复用（第二次进入秒开的关键）
         fetchResult = MediaLibrary.sharedFetchResult(filter: filter)
-        assetIndexByID = MediaLibrary.sharedAssetIndex(filter: filter)
         rebuildDisplayList()
     }
 
@@ -486,9 +470,8 @@ struct LibraryPickerView: View {
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
-                .accessibilityLabel(allPicked.isEmpty ? "未选择素材" : "开始下一步，已选 \(allPicked.count) 项")
-                .opacity(allPicked.isEmpty ? 0.4 : 1)
                 .accessibilityLabel("预览第一个选中项")
+                .opacity(allPicked.isEmpty ? 0.4 : 1)
                 Text(bottomSummary)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.ink)
@@ -682,20 +665,39 @@ struct LibraryPickerView: View {
                 selectLimitReached = true
                 break
             }
-            selectedOrder.append(asset.localIdentifier)
+            let id = asset.localIdentifier
+            selectedOrder.append(id)
+            selectedItemsByID[id] = makePickedItem(asset)
         }
+    }
+
+    /// 选中时快照 PickedItem（size/name 取当前扫描缓存，缺了走估算兜底）
+    private func makePickedItem(_ asset: PHAsset) -> PickedItem {
+        let id = asset.localIdentifier
+        return PickedItem(
+            id: id,
+            kind: asset.mediaType == .video ? .video : .photo,
+            size: sizes[id] ?? MediaLibrary.estimateAssetSize(asset),
+            filename: names[id] ?? Fmt.defaultAssetName(asset),
+            asset: asset,
+            fileURL: nil,
+            duration: asset.mediaType == .video ? asset.duration : nil,
+            isLivePhoto: asset.playbackStyle == .livePhoto
+        )
     }
 
     private func toggle(_ asset: PHAsset) {
         let id = asset.localIdentifier
         if let idx = selectedOrder.firstIndex(of: id) {
             selectedOrder.remove(at: idx)
+            selectedItemsByID.removeValue(forKey: id)
         } else {
             if selectedOrder.count >= Self.selectAllLimit {
                 selectLimitReached = true
                 return
             }
             selectedOrder.append(id)
+            selectedItemsByID[id] = makePickedItem(asset)
         }
     }
 

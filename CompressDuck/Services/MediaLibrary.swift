@@ -146,15 +146,11 @@ enum MediaLibrary {
         PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
-    // MARK: 共享 fetchResult / assetIndex（app 级缓存）
-    /// sheet 每次打开都重建 fetchResult + 枚举 2.9 万项建索引 ≈ 数秒——这是"第二次进入还要加载几秒"的根因。
-    /// PHFetchResult 本身由 PhotoKit 共享缓存支撑且自动跟随相册变化，持有成本极低；
-    /// 相册变动（modToken 变化）时索引才重建。
+    // MARK: 共享 fetchResult（app 级缓存）
+    /// sheet 每次打开都重建 fetchResult ≈ 数秒——这是"第二次进入还要加载几秒"的根因。
+    /// PHFetchResult 本身由 PhotoKit 共享缓存支撑且自动跟随相册变化，持有成本极低。
     private static var cachedFetchResult: PHFetchResult<PHAsset>?
     private static var cachedFetchFilter: MediaKind?
-    private static var cachedIndex: [String: PHAsset]?
-    private static var cachedIndexFilter: MediaKind?
-    private static var cachedIndexToken: Int64 = -1
 
     static func sharedFetchResult(filter: MediaKind?) -> PHFetchResult<PHAsset> {
         if let c = cachedFetchResult, cachedFetchFilter == filter { return c }
@@ -170,19 +166,6 @@ enum MediaLibrary {
         cachedFetchResult = result
         cachedFetchFilter = filter
         return result
-    }
-
-    static func sharedAssetIndex(filter: MediaKind?) -> [String: PHAsset] {
-        let token = SizeScanCache.currentToken()
-        if let idx = cachedIndex, cachedIndexFilter == filter, cachedIndexToken == token { return idx }
-        var idx: [String: PHAsset] = [:]
-        sharedFetchResult(filter: filter).enumerateObjects { asset, _, _ in
-            idx[asset.localIdentifier] = asset
-        }
-        cachedIndex = idx
-        cachedIndexFilter = filter
-        cachedIndexToken = token
-        return idx
     }
 
     // MARK: 缩略图

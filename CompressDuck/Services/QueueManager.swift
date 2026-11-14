@@ -254,11 +254,6 @@ final class QueueManager {
             jobs[index].record.errorText = nil
             jobs[index].phase = .canceled
             saveContext()
-        } catch is CancellationError {
-            jobs[index].record.statusRaw = JobStatus.pending.rawValue
-            jobs[index].record.errorText = nil
-            jobs[index].phase = .canceled
-            saveContext()
         } catch {
             // 瞬时错误自动重试一次（iCloud 抖动等）；第二次失败才标记失败
             jobs[index].retryAttempt = (jobs[index].retryAttempt ?? 0) + 1
