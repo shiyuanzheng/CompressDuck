@@ -129,7 +129,7 @@ struct HomeView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "chart.bar.doc.horizontal")
                         .font(.system(.title3, design: .rounded))
-                        .foregroundStyle(Duck.yellowDeep)
+                        .foregroundStyle(Duck.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("空间洞察")
                             .font(.subheadline.weight(.semibold))
@@ -193,7 +193,7 @@ struct HomeView: View {
         HStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.title3)
-                .foregroundStyle(Duck.yellowDeep)
+                .foregroundStyle(Duck.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("有 \(pendingRecords.count) 个任务未完成")
                     .font(.subheadline.weight(.semibold))
@@ -233,7 +233,7 @@ struct HomeView: View {
                 Spacer()
                 Button("查看全部") { onShowAllHistory() }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Duck.yellowDeep)
+                    .foregroundStyle(Duck.accent)
             }
             let recent = Array(records.prefix(3))
             if recent.isEmpty {

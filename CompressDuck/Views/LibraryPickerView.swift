@@ -284,7 +284,7 @@ struct LibraryPickerView: View {
     private func glassIcon(systemName: String, label: String, highlight: Bool = false) -> some View {
         Image(systemName: systemName)
             .font(.system(.body, design: .rounded).weight(.semibold))
-            .foregroundStyle(highlight ? Duck.yellowDeep : Duck.ink)
+            .foregroundStyle(highlight ? Duck.accent : Duck.ink)
             .frame(width: 44, height: 44)
             .background(Circle().fill(Duck.surface).glassEffect(.regular.interactive()))
             .accessibilityLabel(label)
@@ -376,7 +376,7 @@ struct LibraryPickerView: View {
             ForEach(pickedFiles) { f in
                 HStack(spacing: 10) {
                     Image(systemName: f.kind == .video ? "video.fill" : "photo")
-                        .foregroundStyle(Duck.yellowDeep)
+                        .foregroundStyle(Duck.accent)
                         .frame(width: 24)
                     Text(f.filename)
                         .font(.subheadline)
@@ -509,10 +509,10 @@ struct LibraryPickerView: View {
                             .font(.system(.headline, design: .rounded).weight(.bold))
                             .fixedSize()
                     }
-                        .foregroundStyle(allPicked.isEmpty ? Duck.muted : Duck.ink)
+                        .foregroundStyle(allPicked.isEmpty ? Duck.muted : .white)
                         .padding(.horizontal, 26)
                         .padding(.vertical, 15)
-                        .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.yellow))
+                        .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.primary))
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)

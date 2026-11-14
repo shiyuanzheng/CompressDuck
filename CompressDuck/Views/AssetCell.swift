@@ -100,10 +100,10 @@ struct AssetCell: View {
         if isSelected {
             ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(Duck.yellow, lineWidth: 4)
+                    .strokeBorder(Duck.primary, lineWidth: 4)
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Duck.yellow)
+                    .foregroundStyle(Duck.primary)
                     .shadow(color: .black.opacity(0.4), radius: 2)
                     .padding(6)
             }

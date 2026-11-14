@@ -7,10 +7,10 @@ struct DuckPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(.headline, design: .rounded).weight(.bold))
-            .foregroundStyle(Duck.ink)
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
-            .background(Capsule().fill(Duck.yellow))
+            .background(Capsule().fill(Duck.primary))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(
@@ -27,11 +27,11 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Duck.yellow.opacity(0.25), lineWidth: lineWidth)
+                .stroke(Duck.primary.opacity(0.25), lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: max(0.001, min(1, progress)))
                 .stroke(
-                    Duck.yellowDeep,
+                    Duck.accent,
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))

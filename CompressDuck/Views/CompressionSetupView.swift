@@ -194,7 +194,7 @@ struct CompressionSetupView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(mode == .targetSize ? Duck.yellow.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                .fill(mode == .targetSize ? Duck.primary.opacity(0.16) : Color(.secondarySystemGroupedBackground))
         )
     }
 

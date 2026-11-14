@@ -28,8 +28,18 @@ enum Duck {
             ? UIColor(red: 0.208, green: 0.188, blue: 0.149, alpha: 1)
             : UIColor(red: 0.906, green: 0.886, blue: 0.831, alpha: 1)
     })
-    static let yellow = Color(red: 1.0, green: 0.773, blue: 0.239)
-    static let yellowDeep = Color(red: 0.910, green: 0.635, blue: 0.0)
+    /// 主操作色：藏青（浅色模式深藏青配白字，深色模式稍亮保证对比）
+    static let primary = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.33, green: 0.46, blue: 0.66, alpha: 1)   // #5476A8
+            : UIColor(red: 0.17, green: 0.30, blue: 0.50, alpha: 1)   // #2B4C80 藏青
+    })
+    /// 强调色（链接 / tint / 图标强调）：浅色下深藏青、深色下浅蓝，保证两种模式可读
+    static let accent = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.58, green: 0.71, blue: 0.88, alpha: 1)   // #94B4E0
+            : UIColor(red: 0.16, green: 0.32, blue: 0.56, alpha: 1)   // #29528F
+    })
     static let green = Color(red: 0.243, green: 0.608, blue: 0.310)
     static let red = Color(red: 0.839, green: 0.271, blue: 0.271)
     static let orange = Color(red: 0.910, green: 0.588, blue: 0.047)

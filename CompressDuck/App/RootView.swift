@@ -24,6 +24,6 @@ struct RootView: View {
                 .tag(AppTab.settings)
         }
         .fontDesign(.rounded)
-        .tint(Duck.yellowDeep)
+        .tint(Duck.accent)
     }
 }

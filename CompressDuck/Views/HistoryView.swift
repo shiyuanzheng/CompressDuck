@@ -118,7 +118,7 @@ struct HistoryView: View {
                                     } label: {
                                         Label("重选文件", systemImage: "folder.badge.plus")
                                     }
-                                    .tint(Duck.yellowDeep)
+                                    .tint(Duck.accent)
                                 }
                                 if r.status == .canceled {
                                     Button {
@@ -128,7 +128,7 @@ struct HistoryView: View {
                                     } label: {
                                         Label("重新压缩", systemImage: "arrow.clockwise")
                                     }
-                                    .tint(Duck.yellowDeep)
+                                    .tint(Duck.accent)
                                 }
                             }
                     }

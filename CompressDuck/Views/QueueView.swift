@@ -48,7 +48,7 @@ struct QueueView: View {
                         }
                         onFinish()
                     }
-                    .foregroundStyle(Duck.yellowDeep)
+                    .foregroundStyle(Duck.accent)
                 }
             }
             .safeAreaInset(edge: .bottom) { bottomBar }
@@ -104,7 +104,7 @@ struct QueueView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 ProgressView(value: queue.overallProgress)
-                    .tint(Duck.yellowDeep)
+                    .tint(Duck.accent)
             }
         }
         .frame(maxWidth: .infinity)
@@ -155,6 +155,7 @@ struct QueueView: View {
                     Text("保留原片")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemFill)))
                 }
                 .buttonStyle(.plain)
@@ -193,8 +194,8 @@ struct QueueView: View {
                         .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Duck.yellow))
-                        .foregroundStyle(Color.black)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Duck.primary))
+                        .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
             } else {
@@ -248,7 +249,7 @@ struct QueueView: View {
                     statusLine
                     if job.phase == .compressing {
                         ProgressView(value: job.progress)
-                            .tint(Duck.yellowDeep)
+                            .tint(Duck.accent)
                             .padding(.top, 2)
                     }
                 }
@@ -295,7 +296,7 @@ extension JobRow {
                 Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
                 if let q = job.record.qualityScore {
                     Text("画质 \(q) 分")
-                        .foregroundStyle(q >= 90 ? Duck.green : (q >= 75 ? Duck.yellowDeep : Duck.orange))
+                        .foregroundStyle(q >= 90 ? Duck.green : (q >= 75 ? Duck.accent : Duck.orange))
                 }
             case .skipped:
                 Text("已经很小，未改动")
@@ -363,9 +364,13 @@ extension JobRow {
                         Button("对比") { showCompare = true }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .lineLimit(1)
+                            .fixedSize()
                         Button("替换原片…") { confirmReplace = true }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
             }
@@ -501,7 +506,7 @@ extension QueueView {
         HStack(spacing: 10) {
             Image(systemName: group.videos > 0 && group.photos > 0 ? "square.stack.3d.up" : (group.videos > 0 ? "video.fill" : "photo.fill"))
                 .font(.system(.body, design: .rounded).weight(.semibold))
-                .foregroundStyle(Duck.yellowDeep)
+                .foregroundStyle(Duck.accent)
             Text("\(group.countLabel) · \(group.kindLabel)\(group.sourceLabel)")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Duck.ink)
