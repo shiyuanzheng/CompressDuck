@@ -182,8 +182,6 @@ struct HistoryView: View {
             let weekStart = cal.dateInterval(of: .weekOfYear, for: r.createdAt)?.start ?? r.createdAt
             buckets[weekStart, default: 0] += r.savedBytes
         }
-        let f = DateFormatter()
-        f.dateFormat = "M/d"
         guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return ([], "MB") }
         let weeks = (0..<8).reversed().compactMap { w -> (date: Date, bytes: Int64)? in
             guard let start = cal.date(byAdding: .weekOfYear, value: -w, to: thisWeek) else { return nil }
@@ -192,7 +190,7 @@ struct HistoryView: View {
         let useGB = (weeks.map(\.bytes).max() ?? 0) >= 500 * 1024 * 1024
         let unit = useGB ? "GB" : "MB"
         let weeksScaled = weeks.map { week in
-            (label: f.string(from: week.date),
+            (label: week.date.formatted(.dateTime.month().day()),
              value: useGB ? Double(week.bytes) / 1_000_000_000.0 : Double(week.bytes) / 1_000_000.0)
         }
         return (weeksScaled, unit)
@@ -213,9 +211,7 @@ struct HistoryView: View {
     private func dayTitle(_ d: Date) -> String {
         if Calendar.current.isDateInToday(d) { return "今天" }
         if Calendar.current.isDateInYesterday(d) { return "昨天" }
-        let f = DateFormatter()
-        f.dateFormat = "M月d日"
-        return f.string(from: d)
+        return d.formatted(.dateTime.month().day())
     }
 }
 

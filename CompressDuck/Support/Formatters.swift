@@ -19,17 +19,13 @@ enum Fmt {
     }
 
     static func dateTime(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "MM-dd HH:mm"
-        return f.string(from: d)
+        d.formatted(.dateTime.month().day().hour().minute())
     }
 
     static func defaultAssetName(_ asset: PHAsset) -> String {
         let kind = asset.mediaType == .video ? "视频" : "照片"
         guard let d = asset.creationDate else { return kind }
-        let f = DateFormatter()
-        f.dateFormat = "MMdd-HHmmss"
-        return "\(kind) \(f.string(from: d))"
+        return "\(kind) \(d.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(Locale(identifier: "zh_CN"))))"
     }
 }
 

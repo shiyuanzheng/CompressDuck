@@ -290,13 +290,6 @@ struct LibraryPickerView: View {
             .accessibilityLabel(label)
     }
 
-    @ViewBuilder
-    private var typeMenuItems: some View {
-        Button("全部") { switchKind(nil) }
-        Button("视频") { switchKind(.video) }
-        Button("照片") { switchKind(.photo) }
-    }
-
     private func switchKind(_ kind: MediaKind?) {
         DuckFeedback.selection()
         withAnimation(.snappy(duration: 0.25)) {

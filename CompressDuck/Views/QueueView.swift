@@ -260,7 +260,7 @@ struct QueueView: View {
                 QualityCompareView(
                     originalAsset: job.asset,
                     originalFileURL: job.fileURL,
-                    compressedURL: job.outputURL ?? URL(fileURLWithPath: ""),
+                    compressedURL: job.outputURL,
                     savedAssetID: job.savedLocalID
                 )
             }
@@ -396,8 +396,9 @@ extension JobRow {
 struct QualityCompareView: View {
     let originalAsset: PHAsset?
     let originalFileURL: URL?
-    let compressedURL: URL
-    /// 压缩件已入库时传 savedLocalID：从相册取压缩件（保存后 outputURL 已清空，只能走相册）
+    /// 压缩件来源二选一：临时文件 URL 或已入库的相册 asset（savedAssetID）
+    /// 保存后 outputURL 已清空，此时 compressedURL 为 nil，走 savedAssetID 取图
+    var compressedURL: URL? = nil
     var savedAssetID: String? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -482,7 +483,7 @@ struct QualityCompareView: View {
                     compressedImage = img
                 }
             }
-        } else {
+        } else if let compressedURL {
             MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 900, height: 900)) { img in
                 Task { @MainActor in
                     compressedImage = img

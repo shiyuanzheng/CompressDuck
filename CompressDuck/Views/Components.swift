@@ -3,6 +3,7 @@ import Photos
 
 /// 公共小组件：主按钮、进度环、徽章、缩略图
 struct DuckPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(.headline, design: .rounded).weight(.bold))
@@ -12,7 +13,10 @@ struct DuckPrimaryButtonStyle: ButtonStyle {
             .background(Capsule().fill(Duck.yellow))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: configuration.isPressed)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.6),
+                value: configuration.isPressed
+            )
     }
 }
 
