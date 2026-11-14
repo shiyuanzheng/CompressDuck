@@ -11,11 +11,11 @@ enum VideoCompressor {
     static func presetName(tier: QualityTier, cap: ResolutionCap, format: OutputFormat) -> String {
         let eff = effectiveMaxHeight(tier: tier, cap: cap)
         if format == OutputFormat.hevc {
+            // HEVC 导出 preset 只有 2160/1080 两档；1080p 以下由 needsCustomPipeline
+            // 路由到自定义管线（Reader/Writer 支持任意分辨率），这里不会收到 <1080 的 eff
             if eff > 2160 { return AVAssetExportPresetHEVCHighestQuality }
             if eff >= 2160 { return AVAssetExportPresetHEVC3840x2160 }
-            if eff >= 1080 { return AVAssetExportPresetHEVC1920x1080 }
-            if eff >= 720 { return AVAssetExportPresetHEVC1280x720 }
-            return AVAssetExportPresetHEVC640x480
+            return AVAssetExportPresetHEVC1920x1080
         }
         if eff > 1080 { return AVAssetExportPresetHighestQuality }
         if eff >= 1080 { return AVAssetExportPreset1920x1080 }
@@ -48,10 +48,13 @@ enum VideoCompressor {
             let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
             let bitrate = options.videoBitrate(durationSeconds: dur)
             let codec: AVVideoCodecType = options.format == .hevc ? .hevc : .h264
+            // 分辨率上限与 preset 路径同语义：min(tier, cap)；保持原始时为 nil
+            let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
+            let maxDim = effH == Int.max ? nil : effH
             return try await exportCustom(
                 inputURL: inputURL,
                 codec: codec,
-                maxDim: options.cap.maxHeight,
+                maxDim: maxDim,
                 targetVideoBitrate: bitrate,
                 includeAudio: options.audio == .keep,
                 fpsCap: options.fps.value,

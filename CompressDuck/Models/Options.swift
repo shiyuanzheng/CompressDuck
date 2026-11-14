@@ -171,9 +171,12 @@ struct CompressionOptions {
 }
 
 extension CompressionOptions {
-    /// 视频是否需要走自定义管线（导出会话不支持：目标体积 / 移除音轨 / 帧率上限）
+    /// 视频是否需要走自定义管线（导出会话不支持：目标体积 / 移除音轨 / 帧率上限，
+    /// 以及 HEVC 的 1080p 以下档位——HEVC 导出 preset 最小只到 1920x1080）
     var needsCustomPipeline: Bool {
-        targetVideoBytes != nil || audio == .remove || fps != .original
+        let effH = VideoCompressor.effectiveMaxHeight(tier: tier, cap: cap)
+        let hevcSub1080 = format == .hevc && effH < 1080
+        return targetVideoBytes != nil || audio == .remove || fps != .original || hevcSub1080
     }
 
     /// 视频目标码率：体积优先用目标反推；画质优先走自定义管线时按分辨率面积估
