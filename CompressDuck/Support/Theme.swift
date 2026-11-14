@@ -36,12 +36,17 @@ enum Duck {
 }
 
 /// 按压回弹（鸭子的物理感）：所有可点的主元素使用
+/// reduce-motion 时降级为纯透明度变化（无位移动画）
 struct SquishButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: configuration.isPressed)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.6),
+                value: configuration.isPressed
+            )
     }
 }
 

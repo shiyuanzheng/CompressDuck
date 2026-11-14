@@ -7,6 +7,7 @@ struct HomeView: View {
 
     @Environment(QueueManager.self) private var queue
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \CompressionRecord.createdAt, order: .reverse)
     private var records: [CompressionRecord]
 
@@ -88,7 +89,7 @@ struct HomeView: View {
                 .font(.system(size: 52, weight: .heavy, design: .rounded).monospacedDigit())
                 .foregroundStyle(Duck.ink)
                 .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.4), value: totalFreed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: totalFreed)
                 .padding(.top, 2)
             Rectangle()
                 .fill(Duck.ink)
@@ -132,7 +133,7 @@ struct HomeView: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "chart.bar.doc.horizontal")
-                        .font(.system(size: 20))
+                        .font(.system(.title3, design: .rounded))
                         .foregroundStyle(Duck.yellowDeep)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("空间洞察")
@@ -146,11 +147,13 @@ struct HomeView: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Duck.muted)
+                        .accessibilityHidden(true)
                 }
                 .padding(14)
                 .duckCard()
             }
             .buttonStyle(SquishButtonStyle())
+            .accessibilityElement(children: .combine)
             .padding(.top, 14)
             Label("全程在本机处理，不联网，无广告", systemImage: "lock.shield")
                 .font(.caption)
@@ -182,11 +185,13 @@ struct HomeView: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Duck.muted)
+                    .accessibilityHidden(true)   // 装饰性箭头，VoiceOver 不读
             }
             .padding(14)
             .duckCard()
         }
         .buttonStyle(SquishButtonStyle())
+        .accessibilityElement(children: .combine)   // 整卡一条 VoiceOver 摘要
     }
 
     private var resumeCard: some View {

@@ -163,7 +163,7 @@ struct LibraryPickerView: View {
                 cleanupAndDismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(.body, design: .rounded).weight(.semibold))
             }
             .accessibilityLabel("关闭")
         }
@@ -283,7 +283,7 @@ struct LibraryPickerView: View {
 
     private func glassIcon(systemName: String, label: String, highlight: Bool = false) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(.body, design: .rounded).weight(.semibold))
             .foregroundStyle(highlight ? Duck.yellowDeep : Duck.ink)
             .frame(width: 44, height: 44)
             .background(Circle().fill(Duck.surface).glassEffect(.regular.interactive()))
@@ -398,7 +398,10 @@ struct LibraryPickerView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(.tertiary)
+                            .frame(width: 34, height: 34)   // 44pt 可命中区（图标视觉不变）
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("移除 \(f.filename)")
                 }
             }
         }
@@ -473,6 +476,8 @@ struct LibraryPickerView: View {
                     Image(systemName: "play.circle")
                         .font(.system(size: 22))
                         .foregroundStyle(Duck.ink)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
@@ -492,6 +497,8 @@ struct LibraryPickerView: View {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 20))
                         .foregroundStyle(Duck.ink)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
@@ -502,7 +509,7 @@ struct LibraryPickerView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 17, weight: .bold))
+                            .font(.system(.body, design: .rounded).weight(.bold))
                         Text("下一步")
                             .font(.system(.body, design: .rounded).weight(.bold))
                             .fixedSize()

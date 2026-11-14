@@ -7,6 +7,7 @@ struct QueueView: View {
     @State private var confirmFinish = false
 
     @Environment(QueueManager.self) private var queue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
@@ -98,7 +99,7 @@ struct QueueView: View {
                 Text("\(Int(queue.overallProgress * 100))%")
                     .font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit())
                     .contentTransition(.numericText(value: queue.overallProgress))
-                    .animation(.snappy(duration: 0.35), value: queue.overallProgress)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: queue.overallProgress)
                 Text("正在处理第 \(queue.busyJobText) 项 · 本次已腾出 \(Fmt.bytes(queue.freedThisSession))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -109,8 +110,8 @@ struct QueueView: View {
         .frame(maxWidth: .infinity)
         .padding(20)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
-        .scaleEffect(queue.allFinished ? 1 : 0.97)
-        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: queue.allFinished)
+        .scaleEffect(queue.allFinished && !reduceMotion ? 1 : 0.97)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.75), value: queue.allFinished)
     }
 
     /// 保存失败提示卡：autoSave 开启但保存入库失败的任务
@@ -307,7 +308,8 @@ extension JobRow {
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(job.record.status == .failed ? Duck.red : Duck.muted)
-        .lineLimit(1)
+        // 失败原因必须完整可读（用户此刻最需要信息）；其他状态单行
+        .lineLimit(job.phase == .failed ? 3 : 1)
     }
 
     var savedRatio: Double {
@@ -322,8 +324,11 @@ extension JobRow {
             Button(action: onCancel) {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.tertiary)
+                    .frame(width: 34, height: 34)   // 扩展为 44pt 可命中区（图标视觉不变）
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("取消此任务")
         case .saving:
             ProgressView()
         case .done:
@@ -344,9 +349,12 @@ extension JobRow {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityLabel("更多操作（分享/保存）")
                 } else if job.savedLocalID != nil {
                     if job.record.replacedOriginal {
                         TagBadge("已替换", Duck.orange)
@@ -370,9 +378,12 @@ extension JobRow {
                     onRetry()
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityLabel("重试此任务")
             }
         case .canceled:
             EmptyView()
@@ -488,7 +499,7 @@ extension QueueView {
     func batchInfoCard(_ group: QueueManager.BatchSummary) -> some View {
         HStack(spacing: 10) {
             Image(systemName: group.videos > 0 && group.photos > 0 ? "square.stack.3d.up" : (group.videos > 0 ? "video.fill" : "photo.fill"))
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(.body, design: .rounded).weight(.semibold))
                 .foregroundStyle(Duck.yellowDeep)
             Text("\(group.countLabel) · \(group.kindLabel)\(group.sourceLabel)")
                 .font(.subheadline.weight(.semibold))

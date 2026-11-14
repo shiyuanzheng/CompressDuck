@@ -225,6 +225,7 @@ struct CompressionSetupView: View {
                 in: 0.35...0.95
             )
             .tint(Color.accentColor)
+            .accessibilityLabel("照片质量")
         }
     }
 
