@@ -468,6 +468,12 @@ final class QueueManager {
             }
         jobs[index].phase = .saving
         do {
+            // 保存前校验：文件必须存在且非空。缺失/0 字节说明临时文件被清理或
+            // 管线异常，直接入库会存进相册一个坏文件（打不开的 0 字节视频）
+            let fileSize = FileManager.default.fileSize(at: url)
+            guard fileSize > 0 else {
+                throw CompressionError.encodeFailed
+            }
             let newID = try await MediaLibrary.saveFile(
                 kind: record.kind,
                 fileURL: url,
@@ -701,7 +707,8 @@ final class QueueManager {
             let inputURL = URL(fileURLWithPath: sourcePath)
             jobs[index].fileURL = inputURL
             let options = record.options
-            defer { try? FileManager.default.removeItem(at: inputURL) }
+            // 源文件（duckTemp/imp_*）只在成功后才删：失败时它仍是"重试"唯一的输入，
+            // 提前删掉会让重试报"源文件已不存在"
 
             if record.kind == MediaKind.video {
                 jobs[index].phase = .compressing
@@ -754,6 +761,8 @@ final class QueueManager {
 
             record.finishedAt = record.finishedAt ?? Date()
             DuckLog.compress.info("任务完成: \(record.filename) \(record.inputBytes)->\(record.outputBytes)")
+            // 成功后才删导入的源文件（失败时保留，供重试使用）
+            try? FileManager.default.removeItem(at: inputURL)
             saveContext()
         } catch is CancellationError {
             // 用户主动取消：落库为 canceled（同 runJob 的取消语义）

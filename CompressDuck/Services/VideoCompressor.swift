@@ -235,7 +235,9 @@ enum VideoCompressor {
             func handleWriterDone() {
                 if writer.status == .completed {
                     let size = FileManager.default.fileSize(at: outURL)
-                    if size > 0 {
+                    // 0 帧 = 空壳视频：文件有容器头所以 size > 0，但一帧画面都没有，
+                    // 存进相册会得到打不开的坏文件——按失败处理
+                    if size > 0 && keptFrames > 0 {
                         finishOnce(.success(Output(url: outURL, bytes: size)))
                     } else {
                         try? FileManager.default.removeItem(at: outURL)
@@ -260,6 +262,7 @@ enum VideoCompressor {
                 }
             }
             var lastKept = -1.0
+            var keptFrames = 0
             videoWriterInput.requestMediaDataWhenReady(on: mediaQueue) {
                 while videoWriterInput.isReadyForMoreMediaData {
                     if shouldCancel() {
@@ -281,6 +284,7 @@ enum VideoCompressor {
                     }
                     if keep {
                         lastKept = pts
+                        keptFrames += 1
                         if !videoWriterInput.append(sb) {
                             reader.cancelReading()
                             let appendError = writer.error ?? CompressionError.encodeFailed

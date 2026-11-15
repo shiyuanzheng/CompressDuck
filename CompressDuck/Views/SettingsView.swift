@@ -54,6 +54,7 @@ struct SettingsView: View {
                 }
                 Section("其他") {
                     Button("清理临时文件") {
+                        // 只清理旧文件，不动进行中的任务（见 CleanupService.cleanLeftovers）
                         CleanupService.cleanLeftovers()
                         showCleanedAlert = true
                     }
