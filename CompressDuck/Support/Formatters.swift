@@ -3,7 +3,10 @@ import Photos
 
 enum Fmt {
     static func bytes(_ n: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, n), countStyle: .file)
+        // ByteCountFormatter 对 0 输出本地化的 "zero KB"，与全 App 的 "0%" 写法不一致——
+        // 统一成 "0 KB"
+        if n <= 0 { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
     }
 
     static func duration(_ t: TimeInterval) -> String {

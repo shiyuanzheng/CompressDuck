@@ -105,8 +105,9 @@ final class QueueManager {
 
     var freedThisSession: Int64 {
         jobs.reduce(Int64(0)) { acc, job in
-            if job.phase == .done { return acc + job.record.savedBytes }
-            return acc
+            // 直接算字节差：record.savedBytes 按落库状态判定，与内存态 phase 可能不同步
+            guard job.phase == .done else { return acc }
+            return acc + max(0, job.record.inputBytes - job.record.outputBytes)
         }
     }
 
@@ -146,7 +147,9 @@ final class QueueManager {
     }
 
     var replaceableBytes: Int64 {
-        replaceableJobs.reduce(Int64(0)) { acc, job in acc + job.record.savedBytes }
+        replaceableJobs.reduce(Int64(0)) { acc, job in
+            acc + max(0, job.record.inputBytes - job.record.outputBytes)
+        }
     }
     var overallProgress: Double {
         guard !jobs.isEmpty else { return 0 }

@@ -87,23 +87,40 @@ struct QueueView: View {
     private var summaryCard: some View {
         VStack(spacing: 8) {
             if queue.allFinished {
-                let totalIn = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.inputBytes }
-                let totalOut = queue.jobs.reduce(Int64(0)) { acc, job in acc + job.record.outputBytes }
+                // 只统计真正压缩成功的任务：skipped/failed/canceled 的 outputBytes 为 0，
+                // 混进汇总会让"压缩后 zero KB / 腾出 zero KB"——其实什么都没压
+                let doneJobs = queue.jobs.filter { $0.phase == .done }
+                let totalIn = doneJobs.reduce(Int64(0)) { acc, job in acc + job.record.inputBytes }
+                let totalOut = doneJobs.reduce(Int64(0)) { acc, job in acc + job.record.outputBytes }
                 let failed = queue.jobs.filter { $0.phase == .failed }.count
                 let canceled = queue.jobs.filter { $0.phase == .canceled }.count
-                Text(failed > 0 && queue.doneCount == 0 ? "嘎？没压成 🦆" : "嘎！搞定 🎉")
-                    .font(.title2.weight(.heavy))
-                Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(queue.freedThisSession))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                let skipped = queue.jobs.filter { $0.phase == .skipped }.count
+
+                if doneJobs.isEmpty {
+                    // 一个都没压成：如实说明原因，不庆祝
+                    Text(failed > 0 ? "没能压成 🦆" : "无需压缩 🦆")
+                        .font(.title2.weight(.heavy))
+                    Text(noCompressedReason(failed: failed, canceled: canceled, skipped: skipped))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(failed > 0 ? "嘎！大部分搞定 🎉" : "嘎！搞定 🎉")
+                        .font(.title2.weight(.heavy))
+                    Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(max(0, totalIn - totalOut)))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
                 let summary = [
-                    "完成 \(queue.doneCount)/\(queue.jobs.count)",
+                    doneJobs.isEmpty ? nil : "完成 \(doneJobs.count)/\(queue.jobs.count)",
+                    skipped > 0 ? "已是最优 \(skipped)" : nil,
                     failed > 0 ? "失败 \(failed)" : nil,
                     canceled > 0 ? "取消 \(canceled)" : nil
                 ].compactMap { $0 }.joined(separator: "，")
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !summary.isEmpty {
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 Text("\(Int(queue.overallProgress * 100))%")
                     .font(.system(size: 36, weight: .heavy, design: .rounded).monospacedDigit())
@@ -119,6 +136,20 @@ struct QueueView: View {
         .frame(maxWidth: .infinity)
         .padding(20)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
+    }
+
+    /// 一个都没压成时，如实说明原因
+    private func noCompressedReason(failed: Int, canceled: Int, skipped: Int) -> String {
+        if failed > 0 {
+            return "\(failed) 个文件压缩失败，可在下方单独重试"
+        }
+        if canceled > 0 {
+            return "\(canceled) 个任务已取消"
+        }
+        if skipped > 0 {
+            return "这些文件已经足够小，压缩后反而更大，保持原样"
+        }
+        return "没有可压缩的内容"
     }
 
     /// 保存失败提示卡：autoSave 开启但保存入库失败的任务

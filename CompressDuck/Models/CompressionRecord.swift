@@ -63,9 +63,15 @@ final class CompressionRecord {
         )
     }
 
-    var savedBytes: Int64 { max(0, inputBytes - outputBytes) }
+    /// 省下的字节数。
+    /// skipped/failed/canceled 的 outputBytes 为 0，直接算 inputBytes - 0 会把
+    /// "没压成的文件"记成"省下了整个文件"——按状态判定，只有真正压成的才算数。
+    var savedBytes: Int64 {
+        guard status == .done else { return 0 }
+        return max(0, inputBytes - outputBytes)
+    }
     var savingsPercent: Double? {
-        guard inputBytes > 0, outputBytes > 0 else { return nil }
+        guard status == .done, inputBytes > 0, outputBytes > 0 else { return nil }
         return Double(savedBytes) / Double(inputBytes)
     }
 }
