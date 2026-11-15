@@ -279,7 +279,7 @@ struct CompressionSetupView: View {
     }
 
     private var livePhotoNote: some View {
-        Label("实况照片将被压缩为静态图片（Live Photo 动态部分不保留）", systemImage: "info.circle")
+        Label("实况照片会被压成静态图片，动态效果不会保留", systemImage: "info.circle")
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -326,7 +326,6 @@ struct CompressionSetupView: View {
             .pickerStyle(.menu)
         }
     }
-
     private var formatRow: some View {
         HStack {
             Text("输出格式")

@@ -65,7 +65,7 @@ struct SettingsView: View {
                 } header: {
                     Text("关于")
                 } footer: {
-                    Text("全程本机处理，不上传、不联网。HEVC/HEIC 体积更小；H.264/JPEG 兼容性更广。")
+                    Text("全程本机处理，不上传、不联网。高效格式体积更小，通用格式兼容性更好。")
                 }
             }
             .navigationTitle("设置")

@@ -294,7 +294,7 @@ extension JobRow {
             case .preparing:
                 Text("准备中…")
             case .downloading:
-                Text("获取原片中…（iCloud 素材可能较慢）")
+                Text("获取原片中…（存于 iCloud 的素材需要下载，会慢一些）")
             case .compressing:
                 Text("压缩中 \(Int(job.progress * 100))% · \(Fmt.bytes(job.record.inputBytes))")
             case .saving:

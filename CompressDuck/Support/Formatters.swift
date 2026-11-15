@@ -73,7 +73,7 @@ extension Fmt {
             return "原片在 iCloud 上，下载失败，请检查网络后重试"
         }
         if kind == .video && base.contains("preset") {
-            return "当前分辨率上限不受支持，试试改用 H.264 或降低分辨率"
+            return "当前分辨率上限不受支持，试试改用通用格式或降低分辨率"
         }
         return base
     }

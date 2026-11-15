@@ -112,8 +112,8 @@ enum OutputFormat: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .hevc: return "HEVC/HEIC（更小）"
-        case .h264: return "H.264/JPEG（更兼容）"
+        case .hevc: return "高效格式（体积更小）"
+        case .h264: return "通用格式（兼容性更好）"
         }
     }
 }
@@ -144,8 +144,8 @@ enum FpsCap: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .original: return "保持原始"
-        case .f30: return "30fps"
-        case .f24: return "24fps"
+        case .f30: return "30 帧/秒"
+        case .f24: return "24 帧/秒"
         }
     }
 
