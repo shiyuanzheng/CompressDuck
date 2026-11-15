@@ -65,7 +65,7 @@ struct SettingsView: View {
                 } header: {
                     Text("关于")
                 } footer: {
-                    Text("压缩鸭不联网、无广告、无订阅。交互设计参考了美区 App Store 的 VideoDuck。HEVC/HEIC 体积最小；H.264/JPEG 兼容性最好（视频最高 1080p）。")
+                    Text("全程本机处理，不上传、不联网。HEVC/HEIC 体积更小；H.264/JPEG 兼容性更广。")
                 }
             }
             .navigationTitle("设置")

@@ -118,7 +118,7 @@ struct LibraryPickerView: View {
             .alert("一次最多分享 100 项", isPresented: $shareLimitReached) {
                 Button("知道了", role: .cancel) {}
             } message: {
-                Text("素材太多，需要先把每一项拷出临时文件，系统分享面板会扛不住。请分批分享。")
+                Text("一次分享太多素材容易失败，请分批分享（每批不超过 100 项）。")
             }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: allPicked) { items, options in

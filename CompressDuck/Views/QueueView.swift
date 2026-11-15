@@ -137,7 +137,7 @@ struct QueueView: View {
 
     private var deletePromptCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("是否删除原片，彻底腾出空间？", systemImage: "trash.circle.fill")
+            Label("删除原片？", systemImage: "trash.circle.fill")
                 .font(.subheadline.weight(.bold))
             Text("压缩件已保存到相册，删除原片还可以再省 \(Fmt.bytes(queue.replaceableBytes))。系统会弹出确认，删除后无法恢复。")
                 .font(.caption)
@@ -306,7 +306,7 @@ extension JobRow {
                         .foregroundStyle(q >= 90 ? Duck.green : (q >= 75 ? Duck.accent : Duck.orange))
                 }
             case .skipped:
-                Text("已经很小，未改动")
+                Text("已是最优，未改动")
             case .failed:
                 Text(job.record.errorText ?? "失败")
                     .foregroundStyle(Color.red)
@@ -382,7 +382,7 @@ extension JobRow {
                 }
             }
         case .skipped:
-            TagBadge("已最优", Duck.muted)
+            TagBadge("已是最优", Duck.muted)
         case .failed:
             HStack(spacing: 8) {
                 TagBadge("失败", Duck.red)
@@ -429,7 +429,7 @@ struct QualityCompareView: View {
                         )
                         comparePane(title: "压缩后", image: compressedImage, note: nil)
                     }
-                    Text("提示：相同亮度下看暗部与噪点，压缩件通常损失最小")
+                    Text("提示：对齐同一位置，重点看暗部、文字边缘与噪点的差异")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

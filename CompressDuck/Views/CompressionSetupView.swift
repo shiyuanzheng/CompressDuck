@@ -106,7 +106,7 @@ struct CompressionSetupView: View {
                     if hasLivePhotos {
                         livePhotoNote
                     }
-                    Label("全部在本机压缩，不上传、不联网", systemImage: "lock.shield.fill")
+                    Label("全程本机处理，不上传、不联网", systemImage: "lock.shield.fill")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

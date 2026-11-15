@@ -280,7 +280,7 @@ struct RecordRow: View {
                 TagBadge("完成", .secondary)
             }
         case .skipped:
-            TagBadge("已最优", Duck.muted)
+            TagBadge("已是最优", Duck.muted)
         case .failed:
             TagBadge("失败", Duck.red)
         case .pending:

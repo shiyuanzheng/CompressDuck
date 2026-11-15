@@ -167,7 +167,7 @@ struct HomeView: View {
             .buttonStyle(SquishButtonStyle())
             .accessibilityElement(children: .combine)
             .padding(.top, 14)
-            Label("全程在本机处理，不联网，无广告", systemImage: "lock.shield")
+            Label("全程本机处理，不上传、不联网", systemImage: "lock.shield")
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
                 .frame(maxWidth: .infinity)
