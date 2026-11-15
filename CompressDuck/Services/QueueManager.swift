@@ -315,16 +315,19 @@ final class QueueManager {
                 jobs[index].phase = .downloading
                 let inputURL = try await MediaLibrary.copyVideoToFile(asset: asset)
                 defer { try? FileManager.default.removeItem(at: inputURL) }
-                record.inputBytes = MediaLibrary.fileSize(of: asset)
-                    ?? FileManager.default.fileSize(at: inputURL)
+                // 比较基准用实际拷贝出来的文件大小（相册资源大小与本地文件可能不一致，
+                // 用错基准会把"压小了"误判成"没压小"）
+                let actualInput = FileManager.default.fileSize(at: inputURL)
+                record.inputBytes = actualInput > 0 ? actualInput : (MediaLibrary.fileSize(of: asset) ?? 0)
                 let out = try await VideoCompressor.compress(
                     inputURL: inputURL,
                     options: options,
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
-                let limit = Int64(Double(record.inputBytes) * 0.98)
-                if out.bytes >= record.inputBytes || out.bytes >= limit {
+                // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
+                let floor = Int64(Double(record.inputBytes) * 0.99)
+                if out.bytes >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
@@ -372,8 +375,11 @@ final class QueueManager {
                 record.inputBytes = Int64(data.count)
                 jobs[index].progress = 0.5
                 let outData = try PhotoCompressor.compress(data: data, options: options)
-                let limit = Int64(Double(data.count) * 0.90)
-                if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
+                // 判定：省 1% 以上即保留。原阈值 90%（省 10%）过苛刻——
+                // iPhone 原片在 quality 0.7 下常常只省 5%~8%，明明压出了更小的文件
+                // 却被判"已是最优"直接丢弃，用户表现为"有空间却压不了"
+                let floor = Int64(Double(data.count) * 0.99)
+                if Int64(outData.count) >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
@@ -706,8 +712,9 @@ final class QueueManager {
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
-                let limit = Int64(Double(record.inputBytes) * 0.98)
-                if out.bytes >= record.inputBytes || out.bytes >= limit {
+                // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
+                let floor = Int64(Double(record.inputBytes) * 0.99)
+                if out.bytes >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
@@ -725,8 +732,11 @@ final class QueueManager {
                 record.inputBytes = Int64(data.count)
                 jobs[index].progress = 0.5
                 let outData = try PhotoCompressor.compress(data: data, options: options)
-                let limit = Int64(Double(data.count) * 0.90)
-                if Int64(outData.count) >= Int64(data.count) || Int64(outData.count) >= limit {
+                // 判定：省 1% 以上即保留。原阈值 90%（省 10%）过苛刻——
+                // iPhone 原片在 quality 0.7 下常常只省 5%~8%，明明压出了更小的文件
+                // 却被判"已是最优"直接丢弃，用户表现为"有空间却压不了"
+                let floor = Int64(Double(data.count) * 0.99)
+                if Int64(outData.count) >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped

@@ -101,6 +101,32 @@ enum VideoCompressor {
             try? FileManager.default.removeItem(at: outURL)
             throw CompressionError.encodeFailed
         }
+        // preset 对高效源（如 iPhone 原生 HEVC）会为"最高质量"重编码出更大的文件——
+        // 此时按目标码率走自定义管线再压一次，否则用户永远只看到"已是最优"
+        let inBytes = FileManager.default.fileSize(at: inputURL)
+        if inBytes > 0, size >= inBytes {
+            let dur = (try? await asset.load(.duration))?.seconds
+            let effH = effectiveMaxHeight(tier: options.tier, cap: options.cap)
+            let maxDim = effH == Int.max ? nil : effH
+            let retry = try? await exportCustom(
+                inputURL: inputURL,
+                codec: options.format == .hevc ? .hevc : .h264,
+                maxDim: maxDim,
+                targetVideoBitrate: options.videoBitrate(durationSeconds: dur),
+                includeAudio: options.audio == .keep,
+                fpsCap: options.fps.value,
+                shouldCancel: shouldCancel,
+                onProgress: onProgress
+            )
+            if let retry {
+                if retry.bytes < size {
+                    try? FileManager.default.removeItem(at: outURL)
+                    return retry
+                }
+                // 自定义管线也没更小：丢弃它，保留 preset 产物
+                try? FileManager.default.removeItem(at: retry.url)
+            }
+        }
         return Output(url: outURL, bytes: size)
     }
 
