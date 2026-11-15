@@ -17,7 +17,7 @@ struct QueueView: View {
                     if let group = queue.batchSummary {
                         batchInfoCard(group)
                     }
-                    ForEach(queue.jobs) { job in
+                    ForEach(queue.jobs.filter { $0.phase != .skipped }) { job in
                         JobRow(
                             job: job,
                             onCancel: { queue.cancel(id: job.id) },
@@ -25,6 +25,15 @@ struct QueueView: View {
                             onSave: { Task { await queue.saveJob(id: job.id) } },
                             onReplace: { Task { await queue.replaceOriginal(id: job.id) } }
                         )
+                    }
+                    let skippedCount = queue.jobs.filter { $0.phase == .skipped }.count
+                    if skippedCount > 0 {
+                        // 已最优行折叠为一句摘要，让成功行独占列表
+                        Text("🦆 \(skippedCount) 个文件已是最优，未改动")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
                     }
                     if queue.allFinished && !queue.deletePromptDismissed {
                         if !queue.replaceableJobs.isEmpty {
@@ -91,13 +100,13 @@ struct QueueView: View {
                     "完成 \(queue.doneCount)/\(queue.jobs.count)",
                     failed > 0 ? "失败 \(failed)" : nil,
                     canceled > 0 ? "取消 \(canceled)" : nil
-                ].compactMap { $0 }.joined(separator: " · ")
+                ].compactMap { $0 }.joined(separator: "，")
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
                 Text("\(Int(queue.overallProgress * 100))%")
-                    .font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit())
+                    .font(.system(size: 36, weight: .heavy, design: .rounded).monospacedDigit())
                     .contentTransition(.numericText(value: queue.overallProgress))
                     .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: queue.overallProgress)
                 Text("正在处理第 \(queue.busyJobText) 项 · 本次已腾出 \(Fmt.bytes(queue.freedThisSession))")
@@ -110,8 +119,6 @@ struct QueueView: View {
         .frame(maxWidth: .infinity)
         .padding(20)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
-        .scaleEffect(queue.allFinished && !reduceMotion ? 1 : 0.97)
-        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.75), value: queue.allFinished)
     }
 
     /// 保存失败提示卡：autoSave 开启但保存入库失败的任务

@@ -87,7 +87,7 @@ final class QueueManager {
             count == 1 ? "单个文件" : "\(count) 个文件"
         }
         var sourceLabel: String {
-            fromFiles > 0 ? " · \(fromFiles) 个来自文件" : ""
+            fromFiles > 0 ? "，其中 \(fromFiles) 个来自文件" : ""
         }
     }
 

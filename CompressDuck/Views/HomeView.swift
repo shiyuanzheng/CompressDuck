@@ -15,6 +15,9 @@ struct HomeView: View {
     @State private var showQueue = false
     @State private var showInsight = false
     @State private var showQueueInInsight = false
+    /// 累计腾出首次破 1GB 的里程碑：hero 数字回弹一次（仅一次，之后静默）
+    @AppStorage("hero.milestone1GB") private var milestone1GBDone = false
+    @State private var heroBounce = false
 
     private var doneRecords: [CompressionRecord] {
         records.filter { r in r.status == .done }
@@ -78,6 +81,17 @@ struct HomeView: View {
         }
     }
 
+    private func checkMilestone() {
+        guard !milestone1GBDone, totalFreed >= 1_000_000_000 else { return }
+        milestone1GBDone = true
+        guard !reduceMotion else { return }
+        heroBounce = true
+        Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            heroBounce = false
+        }
+    }
+
     // MARK: 首屏读数（本设计的记忆点：台秤式大数字压在墨色基线上）
 
     private var heroSection: some View {
@@ -90,6 +104,9 @@ struct HomeView: View {
                 .foregroundStyle(Duck.ink)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: totalFreed)
+                .scaleEffect(heroBounce ? 1.06 : 1)
+                .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.55), value: heroBounce)
+                .onAppear { checkMilestone() }
                 .padding(.top, 2)
             Rectangle()
                 .fill(Duck.ink)
