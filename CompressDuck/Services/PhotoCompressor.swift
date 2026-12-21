@@ -99,7 +99,7 @@ enum PhotoCompressor {
         var thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageShouldCacheImmediately: true
+            kCGImageSourceShouldCacheImmediately: true
         ]
         if let maxDim = options.cap.photoMaxDim {
             thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = maxDim
