@@ -18,6 +18,7 @@ struct HomeView: View {
     /// 累计腾出首次破 1GB 的里程碑：hero 数字回弹一次（仅一次，之后静默）
     @AppStorage("hero.milestone1GB") private var milestone1GBDone = false
     @State private var heroBounce = false
+    @State private var deviceStorage: (available: Int64, total: Int64)? = HomeView.readDeviceStorage()
 
     private var doneRecords: [CompressionRecord] {
         records.filter { r in r.status == .done }
@@ -58,6 +59,9 @@ struct HomeView: View {
             .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("压缩鸭")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                deviceStorage = HomeView.readDeviceStorage()
+            }
         }
         .sheet(isPresented: $showPicker) {
             // 队列页在 picker sheet 内原位切换：不再"关 sheet → 延迟弹 cover"（两层 sheet 退场约 0.6s，
@@ -119,16 +123,38 @@ struct HomeView: View {
     }
 
     private var statsLine: some View {
-        Group {
-            if let avg = avgSaving {
-                Text("共 \(doneRecords.count) 个文件，平均省 \(Fmt.percent(avg))")
-            } else {
-                Text("压完第一个文件，这里就是你的省空间账本")
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let avg = avgSaving {
+                    Text("共 \(doneRecords.count) 个文件，平均省 \(Fmt.percent(avg))")
+                } else {
+                    Text("压完第一个文件，这里就是你的省空间账本")
+                }
+            }
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(Duck.muted)
+            if let storage = deviceStorage, storage.total > 0 {
+                let used = max(0, storage.total - storage.available)
+                let ratio = min(1, max(0, Double(used) / Double(storage.total)))
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: ratio)
+                        .tint(ratio > 0.9 ? Duck.red : (ratio > 0.78 ? Duck.orange : Duck.accent))
+                    Text("本机剩余 \(Fmt.bytes(storage.available)) / 共 \(Fmt.bytes(storage.total))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
+                }
             }
         }
-        .font(.footnote.monospacedDigit())
-        .foregroundStyle(Duck.muted)
         .padding(.top, 12)
+    }
+
+    private static func readDeviceStorage() -> (available: Int64, total: Int64)? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]
+        guard let values = try? url.resourceValues(forKeys: keys),
+              let total = values.volumeTotalCapacity else { return nil }
+        let avail = values.volumeAvailableCapacityForImportantUsage ?? 0
+        return (available: avail, total: Int64(total))
     }
 
     private var actionSection: some View {

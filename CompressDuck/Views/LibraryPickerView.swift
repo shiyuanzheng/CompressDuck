@@ -47,6 +47,7 @@ struct LibraryPickerView: View {
     @State private var showFileImporter = false
     @State private var importError: String?
     @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
+    @State private var hideCompressed = false
     @State private var previewItem: PickedItem?
     @State private var previewItemSet = false
     @State private var selectLimitReached = false
@@ -252,6 +253,8 @@ struct LibraryPickerView: View {
                     }
                 }
                 Divider()
+                Toggle("隐藏已压缩", isOn: $hideCompressed)
+                Divider()
                 Button {
                     selectAllFiltered()
                 } label: {
@@ -266,7 +269,7 @@ struct LibraryPickerView: View {
                     }
                 }
             } label: {
-                glassIcon(systemName: "line.3.horizontal.decrease.circle", label: "大小筛选", highlight: sizeFilterBytes > 0)
+                glassIcon(systemName: "line.3.horizontal.decrease.circle", label: "大小筛选", highlight: sizeFilterBytes > 0 || hideCompressed)
             }
 
             Button {
@@ -355,6 +358,10 @@ struct LibraryPickerView: View {
                 renderCount = 120
                 rebuildDisplayList()
             }
+            .onChange(of: hideCompressed) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
         }
     }
     /// 通过筛选 + 排序后的素材（缓存版：仅在输入变化时重算，body 不再每帧排序 2.9 万条）
@@ -368,6 +375,9 @@ struct LibraryPickerView: View {
         }
         if sizeFilterBytes > 0 {
             list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
+        }
+        if hideCompressed {
+            list = list.filter { asset in compressMarks[asset.localIdentifier] == nil }
         }
         switch sort {
         case .timeDesc:

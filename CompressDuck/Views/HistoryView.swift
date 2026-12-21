@@ -7,6 +7,10 @@ struct HistoryView: View {
     @State private var retryRecord: CompressionRecord?
     @State private var showRetryImporter = false
     @State private var retryError: String?
+    @State private var isDeletingOriginals = false
+    @State private var recentlyDeletedCount = 0
+    @State private var recentlyDeletedBytes: Int64 = 0
+    @State private var onlyPendingDelete = false
     @Query(sort: \CompressionRecord.createdAt, order: .reverse)
     private var records: [CompressionRecord]
 
@@ -66,6 +70,22 @@ struct HistoryView: View {
         doneRecords.reduce(Int64(0)) { acc, r in acc + r.inputBytes }
     }
 
+    private var pendingDeleteRecords: [CompressionRecord] {
+        doneRecords.filter { r in
+            !r.replacedOriginal
+                && r.outputAssetLocalID != nil
+                && !r.assetLocalID.isEmpty
+        }
+    }
+
+    private var pendingDeleteBytes: Int64 {
+        pendingDeleteRecords.reduce(Int64(0)) { acc, r in acc + r.savedBytes }
+    }
+
+    private var visibleRecords: [CompressionRecord] {
+        onlyPendingDelete ? pendingDeleteRecords : records
+    }
+
     private var list: some View {
         List {
             Section {
@@ -88,6 +108,36 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .listRowBackground(Duck.surface)
                 .listRowSeparatorTint(Duck.hairline)
+            }
+
+            if !pendingDeleteRecords.isEmpty {
+                Section {
+                    pendingDeleteCard
+                        .listRowBackground(Duck.surface)
+                        .listRowSeparatorTint(Duck.hairline)
+                }
+            }
+
+            if recentlyDeletedCount > 0 {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(Duck.accent)
+                            .font(.subheadline)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("已移入相册「最近删除」")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Duck.ink)
+                            Text("\(recentlyDeletedCount) 个原片已移入「最近删除」（可释放 \(Fmt.bytes(recentlyDeletedBytes))）。前往系统「照片 → 最近删除」清空后才会立即腾出本机空间。")
+                                .font(.caption)
+                                .foregroundStyle(Duck.muted)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .listRowBackground(Duck.surface)
+                    .listRowSeparatorTint(Duck.hairline)
+                }
             }
 
             Section("每周腾出空间") {
@@ -155,6 +205,14 @@ struct HistoryView: View {
                                         Label("重选文件", systemImage: "folder.badge.plus")
                                     }
                                     .tint(Duck.accent)
+                                }
+                                if r.status == .done && !r.replacedOriginal && r.outputAssetLocalID != nil && !r.assetLocalID.isEmpty {
+                                    Button(role: .destructive) {
+                                        Task { await deleteOriginals(for: [r]) }
+                                    } label: {
+                                        Label("删原片", systemImage: "trash.slash")
+                                    }
+                                    .tint(Duck.orange)
                                 }
                                 if r.status == .canceled {
                                     Button {
@@ -242,9 +300,79 @@ struct HistoryView: View {
         return (weeksScaled, unit)
     }
 
+    private var pendingDeleteCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("待删原片", systemImage: "trash.circle.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Duck.ink)
+                Spacer()
+                Button(onlyPendingDelete ? "显示全部" : "仅看这些") {
+                    onlyPendingDelete.toggle()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Duck.accent)
+            }
+            Text("有 \(pendingDeleteRecords.count) 个已压缩原片尚未删除，删掉可再腾出 \(Fmt.bytes(pendingDeleteBytes))。")
+                .font(.caption)
+                .foregroundStyle(Duck.muted)
+            Button {
+                Task { await deleteOriginals(for: pendingDeleteRecords) }
+            } label: {
+                HStack(spacing: 6) {
+                    if isDeletingOriginals {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(isDeletingOriginals ? "等待系统确认…" : "批量删除 \(pendingDeleteRecords.count) 个原片")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.12)))
+                .foregroundStyle(Color.red)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDeletingOriginals)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func deleteOriginals(for targets: [CompressionRecord]) async {
+        guard !targets.isEmpty, !isDeletingOriginals else { return }
+        isDeletingOriginals = true
+        defer { isDeletingOriginals = false }
+        let existingTargets = targets.filter { MediaLibrary.lookupAsset(id: $0.assetLocalID) != nil }
+        let goneTargets = targets.filter { MediaLibrary.lookupAsset(id: $0.assetLocalID) == nil }
+        if !goneTargets.isEmpty {
+            for r in goneTargets {
+                r.replacedOriginal = true
+            }
+            try? modelContext.save()
+        }
+        guard !existingTargets.isEmpty else { return }
+        let ids = existingTargets.map(\.assetLocalID)
+        do {
+            try await MediaLibrary.deleteAssets(localIDs: ids)
+            var freedSum: Int64 = 0
+            for r in existingTargets {
+                r.replacedOriginal = true
+                freedSum += r.savedBytes
+            }
+            recentlyDeletedCount += existingTargets.count
+            recentlyDeletedBytes += freedSum
+            try? modelContext.save()
+            if onlyPendingDelete && pendingDeleteRecords.isEmpty {
+                onlyPendingDelete = false
+            }
+        } catch {
+            // 用户在系统确认框取消：保持原片状态不变
+        }
+    }
+
     private var groups: [(key: String, items: [CompressionRecord])] {
         let cal = Calendar.current
-        let byDay = Dictionary(grouping: records) { r in
+        let byDay = Dictionary(grouping: visibleRecords) { r in
             cal.startOfDay(for: r.createdAt)
         }
         let days = byDay.keys.sorted { a, b in a > b }

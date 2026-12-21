@@ -10,6 +10,15 @@ struct CompressRecentVideosIntent: AppIntent {
     @Parameter(title: "数量", default: 10)
     var count: Int
 
+    @Parameter(title: "最小体积 (MB)", default: 50)
+    var minSizeMB: Int
+
+    @Parameter(title: "仅限本机视频", default: true)
+    var localOnly: Bool
+
+    @Parameter(title: "跳过已压缩", default: true)
+    var skipCompressed: Bool
+
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let status = await MediaLibrary.requestAccess()
@@ -18,10 +27,12 @@ struct CompressRecentVideosIntent: AppIntent {
         }
 
         let limit = max(1, min(50, count))
-        let assets = Array(MediaLibrary.fetchAssets(filter: .video).prefix(limit))
+        let minBytes = Int64(max(0, minSizeMB)) * 1_000_000
+        let assets = MediaLibrary.fetchAssets(filter: .video)
         guard !assets.isEmpty else {
             return .result(dialog: "相册里没有视频")
         }
+        let marks = skipCompressed ? SizeScanCache.loadMarks() : [:]
 
         let d = UserDefaults.standard
         let tier = QualityTier(rawValue: d.string(forKey: SettingsKeys.defaultTier) ?? "") ?? .medium
@@ -41,8 +52,25 @@ struct CompressRecentVideosIntent: AppIntent {
         )
 
         var addedRecords: [CompressionRecord] = []
-        for asset in assets where !activeIDs.contains(asset.localIdentifier) {
+        var skippedCloud = 0
+        var skippedAlready = 0
+        var skippedSmall = 0
+        for asset in assets {
+            if addedRecords.count >= limit { break }
+            if activeIDs.contains(asset.localIdentifier) { continue }
+            if skipCompressed && marks[asset.localIdentifier] != nil {
+                skippedAlready += 1
+                continue
+            }
+            if localOnly && !MediaLibrary.isLocallyAvailable(of: asset) {
+                skippedCloud += 1
+                continue
+            }
             let size = MediaLibrary.fileSize(of: asset) ?? 0
+            if minBytes > 0 && size > 0 && size < minBytes {
+                skippedSmall += 1
+                continue
+            }
             let name = MediaLibrary.originalFilename(of: asset) ?? Fmt.defaultAssetName(asset)
             let record = CompressionRecord(
                 assetLocalID: asset.localIdentifier,
@@ -55,7 +83,12 @@ struct CompressRecentVideosIntent: AppIntent {
             addedRecords.append(record)
         }
         guard !addedRecords.isEmpty else {
-            return .result(dialog: "最近的视频已在压缩队列中")
+            let notes = [
+                skippedAlready > 0 ? "已压缩 \(skippedAlready) 个" : nil,
+                skippedCloud > 0 ? "仅 iCloud \(skippedCloud) 个" : nil,
+                skippedSmall > 0 ? "小于阈值 \(skippedSmall) 个" : nil
+            ].compactMap { $0 }.joined(separator: "，")
+            return .result(dialog: notes.isEmpty ? "最近的视频已在压缩队列中" : "没有符合条件的视频（已跳过：\(notes)）")
         }
         try? context.save()
         let addedIDs = Set(addedRecords.map(\.id))
@@ -68,7 +101,15 @@ struct CompressRecentVideosIntent: AppIntent {
                 queue.enqueue(records: recordsToEnqueue)
             }
         }
-        return .result(dialog: "嘎！已把 \(addedRecords.count) 个视频加入压缩队列")
+        let skipNotes = [
+            skippedAlready > 0 ? "已压 \(skippedAlready)" : nil,
+            skippedCloud > 0 ? "云端 \(skippedCloud)" : nil,
+            skippedSmall > 0 ? "过小 \(skippedSmall)" : nil
+        ].compactMap { $0 }.joined(separator: " / ")
+        if skipNotes.isEmpty {
+            return .result(dialog: "嘎！已把 \(addedRecords.count) 个视频加入压缩队列")
+        }
+        return .result(dialog: "嘎！已加入 \(addedRecords.count) 个视频（已跳过：\(skipNotes)）")
     }
 }
 

@@ -30,9 +30,11 @@ struct SpaceInsightView: View {
     @State private var sizes: [String: Int64] = [:]
     @State private var names: [String: String] = [:]
     @State private var localFlags: [String: Bool] = [:]
+    @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
     @State private var selected: Set<String> = []
     @State private var category: Category = .all
     @State private var localOnly = false
+    @State private var hideCompressed = false
     @State private var scanDone = false
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var showSetup = false
@@ -78,6 +80,7 @@ struct SpaceInsightView: View {
                 .filter { item in
                     guard matchesCategory(item) else { return false }
                     if localOnly && !isLocal(item.id) { return false }
+                    if hideCompressed && compressMarks[item.id] != nil { return false }
                     return true
                 }
                 .prefix(50)
@@ -86,7 +89,9 @@ struct SpaceInsightView: View {
 
     private var recommendedItems: [PickedItem] {
         filteredItems.filter { item in
-            isLocal(item.id) && !(skipLivePhoto && item.isLivePhoto)
+            isLocal(item.id)
+                && !(skipLivePhoto && item.isLivePhoto)
+                && compressMarks[item.id] == nil
         }
     }
 
@@ -272,6 +277,23 @@ struct SpaceInsightView: View {
                         .foregroundStyle(localOnly ? .white : Duck.ink)
                 }
                 .buttonStyle(.plain)
+                Button {
+                    hideCompressed.toggle()
+                } label: {
+                    Label("隐藏已压", systemImage: hideCompressed ? "checkmark.circle.fill" : "eye.slash")
+                        .font(.subheadline.weight(hideCompressed ? .semibold : .regular))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            Capsule()
+                                .fill(hideCompressed ? Duck.primary : Duck.surface)
+                                .overlay(
+                                    Capsule().strokeBorder(hideCompressed ? Color.clear : Duck.hairline, lineWidth: 0.5)
+                                )
+                        )
+                        .foregroundStyle(hideCompressed ? .white : Duck.ink)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
         }
@@ -334,6 +356,9 @@ struct SpaceInsightView: View {
                     }
                     if item.isLivePhoto {
                         badge("实况", color: Duck.muted)
+                    }
+                    if let mark = compressMarks[item.id] {
+                        badge("已压 -\(Fmt.percent(mark.savedPercent))", color: Duck.green)
                     }
                     if !local {
                         Label("仅 iCloud", systemImage: "icloud")
@@ -469,10 +494,12 @@ struct SpaceInsightView: View {
                 let finalS = s
                 let finalN = n
                 let finalLocal = localMap
+                let finalMarks = SizeScanCache.loadMarks()
                 await MainActor.run {
                     self.sizes = finalS
                     self.names = finalN
                     self.localFlags = finalLocal
+                    self.compressMarks = finalMarks
                     self.scanDone = true
                 }
             }
