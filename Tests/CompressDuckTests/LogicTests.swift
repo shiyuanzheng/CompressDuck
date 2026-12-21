@@ -76,11 +76,14 @@ final class LogicTests: XCTestCase {
         var o = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         o.targetVideoBytes = 25 * 1024 * 1024
         let withAudio = o.videoBitrate(durationSeconds: 60)
-        let audioBits = 128_000.0 * 60.0
-        let raw = Int64(25 * 1024 * 1024 * 8.0 * 0.98 - audioBits)
-        let expected = min(raw, 120_000_000)  // 实现里上限钳到 120Mbps
-        XCTAssertEqual(withAudio, expected)
-        XCTAssertEqual(o.videoBitrate(durationSeconds: nil), min(Int64(25 * 1024 * 1024 * 8.0 * 0.98), 120_000_000))
+        let expectedWithAudio = Int64((Double(25 * 1024 * 1024) * 8.0 * 0.98) / 60.0 - 128_000.0)
+        XCTAssertEqual(withAudio, expectedWithAudio)
+
+        o.audio = .remove
+        let withoutAudio = o.videoBitrate(durationSeconds: 60)
+        let expectedWithoutAudio = Int64((Double(25 * 1024 * 1024) * 8.0 * 0.98) / 60.0)
+        XCTAssertEqual(withoutAudio, expectedWithoutAudio)
+        XCTAssertGreaterThan(withoutAudio, withAudio)
     }
 
     func testVideoBitrateClamp() {

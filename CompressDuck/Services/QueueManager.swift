@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Photos
 import SwiftData
 import Observation
@@ -64,6 +65,10 @@ final class QueueManager {
     /// 本轮会话中，用户已明确选择"保留原片"，不再重复弹删除提示
     var deletePromptDismissed = false
 
+    /// 本轮会话已移入相册「最近删除」的原片数量与预计可释放体积
+    private(set) var deletedOriginalsCount = 0
+    private(set) var deletedOriginalsBytes: Int64 = 0
+
     var doneCount: Int {
         jobs.filter { job in job.phase == .done }.count
     }
@@ -111,10 +116,13 @@ final class QueueManager {
         }
     }
 
-    /// 已压缩完成且压缩件已入库、原片还没删的（可批量删除原片）
+    /// 已压缩完成且压缩件已入库、原片还没删的相册素材（排除文件导入的空 ID 任务）
     var replaceableJobs: [Job] {
         jobs.filter { job in
-            job.phase == .done && job.savedLocalID != nil && !job.record.replacedOriginal
+            job.phase == .done
+                && job.savedLocalID != nil
+                && !job.record.assetLocalID.isEmpty
+                && !job.record.replacedOriginal
         }
     }
 
@@ -314,7 +322,6 @@ final class QueueManager {
             let options = record.options
 
             if record.kind == MediaKind.video {
-                jobs[index].phase = .compressing
                 jobs[index].phase = .downloading
                 let inputURL = try await MediaLibrary.copyVideoToFile(asset: asset)
                 defer { try? FileManager.default.removeItem(at: inputURL) }
@@ -322,6 +329,7 @@ final class QueueManager {
                 // 用错基准会把"压小了"误判成"没压小"）
                 let actualInput = FileManager.default.fileSize(at: inputURL)
                 record.inputBytes = actualInput > 0 ? actualInput : (MediaLibrary.fileSize(of: asset) ?? 0)
+                jobs[index].phase = .compressing
                 let out = try await VideoCompressor.compress(
                     inputURL: inputURL,
                     options: options,
@@ -330,7 +338,7 @@ final class QueueManager {
                 )
                 // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
                 let floor = Int64(Double(record.inputBytes) * 0.99)
-                if out.bytes >= floor {
+                if record.inputBytes > 0 && out.bytes >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
@@ -338,13 +346,16 @@ final class QueueManager {
                     saveContext()
                     return
                 }
-                // 两遍目标体积（方向二）：目标模式下首遍偏差 >15% 时二次编码逼近
+                // 两遍目标体积：目标模式下首遍偏差 >15% 时二次编码逼近
                 var finalOut = out
-                if let target = options.targetVideoBytes {
+                if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
                     let deviation = abs(Double(out.bytes - target)) / Double(target)
                     if deviation > 0.15 {
+                        let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
+                        let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
+                        let maxDim = effH == Int.max ? nil : effH
                         let adjustedBitrate = Int64(
-                            Double(options.videoBitrate(durationSeconds: nil))
+                            Double(options.videoBitrate(durationSeconds: dur))
                                 * Double(target) / Double(out.bytes)
                         )
                         let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
@@ -352,14 +363,15 @@ final class QueueManager {
                         let second = try await VideoCompressor.exportCustom(
                             inputURL: inputURL,
                             codec: options.format == .hevc ? .hevc : .h264,
-                            maxDim: options.cap.maxHeight,
+                            maxDim: maxDim,
                             targetVideoBitrate: clamped,
                             includeAudio: options.audio == .keep,
                             fpsCap: options.fps.value,
                             shouldCancel: shouldCancel,
                             onProgress: onProgress
                         )
-                        if abs(Double(second.bytes - target)) < deviation {
+                        let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
+                        if secondDeviation < deviation {
                             try? FileManager.default.removeItem(at: finalOut.url)
                             finalOut = second
                         } else {
@@ -372,29 +384,45 @@ final class QueueManager {
                 jobs[index].outputBytes = finalOut.bytes
                 await autoSaveIfEnabled(index: index)
             } else {
-                jobs[index].phase = .compressing
+                let defaults = UserDefaults.standard
+                let skipLive = defaults.object(forKey: SettingsKeys.skipLivePhoto) == nil
+                    ? true
+                    : defaults.bool(forKey: SettingsKeys.skipLivePhoto)
+                if skipLive && asset.playbackStyle == .livePhoto {
+                    record.statusRaw = JobStatus.skipped.rawValue
+                    record.errorText = "实况照片已跳过（避免变为静态图）"
+                    record.finishedAt = Date()
+                    jobs[index].phase = .skipped
+                    saveContext()
+                    return
+                }
                 jobs[index].phase = .downloading
                 let data = try await MediaLibrary.photoData(asset: asset)
                 record.inputBytes = Int64(data.count)
+                jobs[index].phase = .compressing
                 jobs[index].progress = 0.5
-                let outData = try PhotoCompressor.compress(data: data, options: options)
+                let (outData, qScore) = try await Task.detached(priority: .userInitiated) {
+                    let compressed = try PhotoCompressor.compress(data: data, options: options)
+                    let score = QualityScore.score(original: data, compressed: compressed)
+                    return (compressed, score)
+                }.value
                 // 判定：省 1% 以上即保留。原阈值 90%（省 10%）过苛刻——
                 // iPhone 原片在 quality 0.7 下常常只省 5%~8%，明明压出了更小的文件
                 // 却被判"已是最优"直接丢弃，用户表现为"有空间却压不了"
                 let floor = Int64(Double(data.count) * 0.99)
-                if Int64(outData.count) >= floor {
+                if data.count > 0 && Int64(outData.count) >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
                     saveContext()
                     return
                 }
-                let ext = options.format == OutputFormat.hevc ? "heic" : "jpg"
+                let ext = PhotoCompressor.isGif(data: outData) ? "gif" : (options.format == OutputFormat.hevc ? "heic" : "jpg")
                 let name = "out_" + UUID().uuidString + "." + ext
                 let outURL = FileManager.duckTemp.appending(path: name)
                 try outData.write(to: outURL, options: .atomic)
                 record.outputBytes = Int64(outData.count)
-                record.qualityScore = QualityScore.score(original: data, compressed: outData)
+                record.qualityScore = qScore
                 jobs[index].outputURL = outURL
                 jobs[index].outputBytes = record.outputBytes
                 await autoSaveIfEnabled(index: index)
@@ -434,7 +462,7 @@ final class QueueManager {
     private func setProgress(recordID: UUID, _ p: Double) {
         guard let idx = jobs.firstIndex(where: { j in j.id == recordID }) else { return }
         jobs[idx].progress = p
-        if jobs[idx].phase == .preparing {
+        if jobs[idx].phase == .preparing || jobs[idx].phase == .downloading {
             jobs[idx].phase = .compressing
         }
     }
@@ -481,7 +509,8 @@ final class QueueManager {
                 kind: record.kind,
                 fileURL: url,
                 filename: record.filename,
-                creationDate: creationDate
+                creationDate: creationDate,
+                sourceAsset: jobs[index].asset
             )
             jobs[index].record.outputAssetLocalID = newID
             // Job.savedLocalID 必须同步赋值：replaceableJobs/replaceOriginal 都以它为前提，
@@ -532,7 +561,10 @@ final class QueueManager {
         do {
             try await MediaLibrary.deleteAssets(localIDs: [assetID])
             if let i3 = jobs.firstIndex(where: { j in j.id == id }) {
+                let freed = max(0, jobs[i3].record.inputBytes - jobs[i3].record.outputBytes)
                 jobs[i3].record.replacedOriginal = true
+                deletedOriginalsCount += 1
+                deletedOriginalsBytes += freed
             }
         } catch {
             // 用户在系统确认框点了取消等场景，静默保留原片
@@ -542,13 +574,17 @@ final class QueueManager {
 
     /// 批量删除已完成任务的原片（系统会再弹一次确认）
     func deleteOriginalsForDoneJobs() async {
-        let ids = replaceableJobs.map { job in job.record.assetLocalID }
+        let targets = replaceableJobs
+        let ids = targets.map { job in job.record.assetLocalID }
         guard !ids.isEmpty else { return }
         do {
             try await MediaLibrary.deleteAssets(localIDs: ids)
-            for job in replaceableJobs {
+            for job in targets {
                 if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                    let freed = max(0, jobs[idx].record.inputBytes - jobs[idx].record.outputBytes)
                     jobs[idx].record.replacedOriginal = true
+                    deletedOriginalsCount += 1
+                    deletedOriginalsBytes += freed
                 }
             }
         } catch {
@@ -664,6 +700,8 @@ final class QueueManager {
         }
         jobs.removeAll { !$0.isBusy }
         deletePromptDismissed = false
+        deletedOriginalsCount = 0
+        deletedOriginalsBytes = 0
         saveContext()
     }
 
@@ -677,6 +715,8 @@ final class QueueManager {
         jobs.removeAll { !$0.isBusy }
         activeCancelFlag = nil
         deletePromptDismissed = false
+        deletedOriginalsCount = 0
+        deletedOriginalsBytes = 0
     }
 
     deinit {
@@ -715,7 +755,11 @@ final class QueueManager {
 
             if record.kind == MediaKind.video {
                 jobs[index].phase = .compressing
-                record.inputBytes = FileManager.default.fileSize(at: inputURL)
+                let actualInput = FileManager.default.fileSize(at: inputURL)
+                guard actualInput > 0 else {
+                    throw CompressionError.noData
+                }
+                record.inputBytes = actualInput
                 let out = try await VideoCompressor.compress(
                     inputURL: inputURL,
                     options: options,
@@ -724,36 +768,74 @@ final class QueueManager {
                 )
                 // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
                 let floor = Int64(Double(record.inputBytes) * 0.99)
-                if out.bytes >= floor {
+                if record.inputBytes > 0 && out.bytes >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
                     try? FileManager.default.removeItem(at: out.url)
+                    try? FileManager.default.removeItem(at: inputURL)
                     saveContext()
                     return
                 }
-                record.outputBytes = out.bytes
-                jobs[index].outputURL = out.url
-                jobs[index].outputBytes = out.bytes
+                // 两遍目标体积：目标模式下首遍偏差 >15% 时二次编码逼近
+                var finalOut = out
+                if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
+                    let deviation = abs(Double(out.bytes - target)) / Double(target)
+                    if deviation > 0.15 {
+                        let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
+                        let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
+                        let maxDim = effH == Int.max ? nil : effH
+                        let adjustedBitrate = Int64(
+                            Double(options.videoBitrate(durationSeconds: dur))
+                                * Double(target) / Double(out.bytes)
+                        )
+                        let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
+                        DuckLog.compress.info("两遍编码(文件): 首遍 \(out.bytes) 目标 \(target) 修正码率 \(clamped)")
+                        let second = try await VideoCompressor.exportCustom(
+                            inputURL: inputURL,
+                            codec: options.format == .hevc ? .hevc : .h264,
+                            maxDim: maxDim,
+                            targetVideoBitrate: clamped,
+                            includeAudio: options.audio == .keep,
+                            fpsCap: options.fps.value,
+                            shouldCancel: shouldCancel,
+                            onProgress: onProgress
+                        )
+                        let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
+                        if secondDeviation < deviation {
+                            try? FileManager.default.removeItem(at: finalOut.url)
+                            finalOut = second
+                        } else {
+                            try? FileManager.default.removeItem(at: second.url)
+                        }
+                    }
+                }
+                record.outputBytes = finalOut.bytes
+                jobs[index].outputURL = finalOut.url
+                jobs[index].outputBytes = finalOut.bytes
                 await autoSaveIfEnabled(index: index)
             } else {
                 jobs[index].phase = .compressing
-                let data = try Data(contentsOf: inputURL)
-                record.inputBytes = Int64(data.count)
                 jobs[index].progress = 0.5
-                let outData = try PhotoCompressor.compress(data: data, options: options)
+                let (data, outData) = try await Task.detached(priority: .userInitiated) {
+                    let raw = try Data(contentsOf: inputURL)
+                    let compressed = try PhotoCompressor.compress(data: raw, options: options)
+                    return (raw, compressed)
+                }.value
+                record.inputBytes = Int64(data.count)
                 // 判定：省 1% 以上即保留。原阈值 90%（省 10%）过苛刻——
                 // iPhone 原片在 quality 0.7 下常常只省 5%~8%，明明压出了更小的文件
                 // 却被判"已是最优"直接丢弃，用户表现为"有空间却压不了"
                 let floor = Int64(Double(data.count) * 0.99)
-                if Int64(outData.count) >= floor {
+                if data.count > 0 && Int64(outData.count) >= floor {
                     record.statusRaw = JobStatus.skipped.rawValue
                     record.finishedAt = Date()
                     jobs[index].phase = .skipped
+                    try? FileManager.default.removeItem(at: inputURL)
                     saveContext()
                     return
                 }
-                let ext = options.format == OutputFormat.hevc ? "heic" : "jpg"
+                let ext = PhotoCompressor.isGif(data: outData) ? "gif" : (options.format == OutputFormat.hevc ? "heic" : "jpg")
                 let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + "." + ext)
                 try outData.write(to: outURL, options: .atomic)
                 record.outputBytes = Int64(outData.count)
@@ -764,8 +846,10 @@ final class QueueManager {
 
             record.finishedAt = record.finishedAt ?? Date()
             DuckLog.compress.info("任务完成: \(record.filename) \(record.inputBytes)->\(record.outputBytes)")
-            // 成功后才删导入的源文件（失败时保留，供重试使用）
-            try? FileManager.default.removeItem(at: inputURL)
+            // 仅在压缩件已成功保存到相册后才删除导入的源文件（失败或未保存时保留，供重试使用）
+            if index < jobs.count, jobs[index].phase == .done, jobs[index].savedLocalID != nil {
+                try? FileManager.default.removeItem(at: inputURL)
+            }
             saveContext()
         } catch is CancellationError {
             // 用户主动取消：落库为 canceled（同 runJob 的取消语义）

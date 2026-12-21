@@ -55,6 +55,13 @@ enum PhotoCompressor {
         }
         return out as Data
     }
+    /// 判断数据是否为 GIF 格式（用于临时文件后缀与格式识别）
+    static func isGif(data: Data) -> Bool {
+        guard data.count >= 6 else { return false }
+        let header = String(decoding: data.prefix(6), as: UTF8.self)
+        return header == "GIF87a" || header == "GIF89a"
+    }
+
     /// 照片质量：档位默认 + 用户滑杆细调
     static func effectiveQuality(_ options: CompressionOptions) -> Double {
         if let q = options.photoQualityOverride, q > 0.3, q < 1.0 {
@@ -77,26 +84,44 @@ enum PhotoCompressor {
             throw CompressionError.encodeFailed
         }
 
+        // 保留原 GIF 循环次数（如无限循环 0）
+        if let srcProps = CGImageSourceCopyProperties(src, nil) as? [CFString: Any],
+           let gifProps = srcProps[kCGImagePropertyGIFDictionary] as? [CFString: Any],
+           let loopCount = gifProps[kCGImagePropertyGIFLoopCount] as? Int {
+            let destProps: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFLoopCount: loopCount
+                ]
+            ]
+            CGImageDestinationSetProperties(dest, destProps as CFDictionary)
+        }
+
         var thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true
+            kCGImageShouldCacheImmediately: true
         ]
         if let maxDim = options.cap.photoMaxDim {
             thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = maxDim
-        } else {
-            thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = 1080
         }
 
+        var addedFrames = 0
         for index in 0..<frameCount {
-            guard let frame = CGImageSourceCreateThumbnailAtIndex(src, index, thumbOpts as CFDictionary) else {
-                continue
+            let frame: CGImage?
+            if options.cap.photoMaxDim != nil {
+                frame = CGImageSourceCreateThumbnailAtIndex(src, index, thumbOpts as CFDictionary)
+            } else {
+                frame = CGImageSourceCreateImageAtIndex(src, index, nil)
             }
+            guard let frame else { continue }
             var delay = 0.1
             if let props = CGImageSourceCopyPropertiesAtIndex(src, index, nil) as? [CFString: Any],
-               let gifInfo = props[kCGImagePropertyGIFDictionary] as? [CFString: Any],
-               let d = gifInfo[kCGImagePropertyGIFDelayTime] as? Double {
-                delay = d
+               let gifInfo = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+                if let unclamped = gifInfo[kCGImagePropertyGIFUnclampedDelayTime] as? Double, unclamped > 0 {
+                    delay = unclamped
+                } else if let clamped = gifInfo[kCGImagePropertyGIFDelayTime] as? Double, clamped > 0 {
+                    delay = clamped
+                }
             }
             let frameProps: [CFString: Any] = [
                 kCGImagePropertyGIFDictionary: [
@@ -104,8 +129,9 @@ enum PhotoCompressor {
                 ]
             ]
             CGImageDestinationAddImage(dest, frame, frameProps as CFDictionary)
+            addedFrames += 1
         }
-        guard CGImageDestinationFinalize(dest), out.length > 0 else {
+        guard addedFrames > 0, CGImageDestinationFinalize(dest), out.length > 0 else {
             throw CompressionError.encodeFailed
         }
         return out as Data

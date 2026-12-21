@@ -45,14 +45,14 @@ struct HomeView: View {
                     statsLine
                     actionSection
                     if queue.isRunning {
-                        activeBanner.padding(.top, 18)
+                        activeBanner.padding(.top, 16)
                     } else if !pendingRecords.isEmpty {
-                        resumeCard.padding(.top, 18)
+                        resumeCard.padding(.top, 16)
                     }
-                    recentSection.padding(.top, 28)
+                    recentSection.padding(.top, 32)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 4)
+                .padding(.top, 8)
                 .padding(.bottom, 32)
             }
             .background(Duck.paper.ignoresSafeArea())
@@ -100,14 +100,14 @@ struct HomeView: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Duck.muted)
             Text(Fmt.bytes(totalFreed))
-                .font(.system(size: 52, weight: .heavy, design: .rounded).monospacedDigit())
+                .font(.system(size: 52, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(Duck.ink)
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: totalFreed)
-                .scaleEffect(heroBounce ? 1.06 : 1)
-                .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.55), value: heroBounce)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: totalFreed)
+                .scaleEffect(heroBounce ? 1.05 : 1)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: heroBounce)
                 .onAppear { checkMilestone() }
-                .padding(.top, 2)
+                .padding(.top, 4)
             Rectangle()
                 .fill(Duck.ink)
                 .frame(width: 44, height: 4)
@@ -126,7 +126,7 @@ struct HomeView: View {
                 Text("压完第一个文件，这里就是你的省空间账本")
             }
         }
-        .font(.footnote)
+        .font(.footnote.monospacedDigit())
         .foregroundStyle(Duck.muted)
         .padding(.top, 12)
     }
@@ -145,8 +145,9 @@ struct HomeView: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "chart.bar.doc.horizontal")
-                        .font(.system(.title3, design: .rounded))
+                        .font(.title3)
                         .foregroundStyle(Duck.accent)
+                        .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("空间洞察")
                             .font(.subheadline.weight(.semibold))
@@ -161,12 +162,12 @@ struct HomeView: View {
                         .foregroundStyle(Duck.muted)
                         .accessibilityHidden(true)
                 }
-                .padding(14)
+                .padding(16)
                 .duckCard()
             }
             .buttonStyle(SquishButtonStyle())
             .accessibilityElement(children: .combine)
-            .padding(.top, 14)
+            .padding(.top, 12)
             Label("全程本机处理，不上传、不联网", systemImage: "lock.shield")
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
@@ -199,7 +200,7 @@ struct HomeView: View {
                     .foregroundStyle(Duck.muted)
                     .accessibilityHidden(true)   // 装饰性箭头，VoiceOver 不读
             }
-            .padding(14)
+            .padding(16)
             .duckCard()
         }
         .buttonStyle(SquishButtonStyle())
@@ -220,22 +221,34 @@ struct HomeView: View {
                     .foregroundStyle(Duck.muted)
             }
             Spacer()
-            Button("清除") {
+            Button {
                 for r in pendingRecords {
                     modelContext.delete(r)
                 }
                 try? modelContext.save()
+            } label: {
+                Text("清除")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Duck.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Duck.surfaceRaised))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            Button("继续") {
+            .buttonStyle(SquishButtonStyle())
+            Button {
                 queue.enqueue(records: pendingRecords)
                 showQueue = true
+            } label: {
+                Text("继续")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Duck.primary))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(SquishButtonStyle())
         }
-        .padding(14)
+        .padding(16)
         .duckCard()
     }
 
@@ -245,11 +258,11 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("最近记录")
-                    .font(.system(.headline, design: .rounded))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(Duck.ink)
                 Spacer()
                 Button("查看全部") { onShowAllHistory() }
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(Duck.accent)
             }
             let recent = Array(records.prefix(3))
@@ -257,7 +270,7 @@ struct HomeView: View {
                 Text("还没有记录。选几个视频或照片，看看能腾出多少。")
                     .font(.subheadline)
                     .foregroundStyle(Duck.muted)
-                    .padding(.vertical, 22)
+                    .padding(.vertical, 24)
             } else {
                 ForEach(recent) { r in
                     RecordRow(record: r, showsBackground: false)

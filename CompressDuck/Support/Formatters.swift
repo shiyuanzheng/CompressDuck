@@ -35,7 +35,8 @@ enum Fmt {
 extension Fmt {
     /// 短格式大小（视频角标用）：KB/MB/GB 一位小数以内
     static func bytesShort(_ n: Int64) -> String {
-        let b = max(0, n)
+        if n <= 0 { return "0 KB" }
+        let b = n
         if b >= 1_000_000_000 {
             let v = Double(b) / 1_000_000_000
             return v >= 10 ? String(format: "%.0f GB", v) : String(format: "%.1f GB", v)

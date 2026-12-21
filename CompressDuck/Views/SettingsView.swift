@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.defaultFormat) private var defaultFormat: String = OutputFormat.hevc.rawValue
     @AppStorage(SettingsKeys.autoSave) private var autoSave: Bool = true
     @AppStorage(SettingsKeys.autoResume) private var autoResume: Bool = true
+    @AppStorage(SettingsKeys.skipLivePhoto) private var skipLivePhoto: Bool = true
 
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var showCleanedAlert = false
@@ -31,18 +32,25 @@ struct SettingsView: View {
                         }
                     }
                 }
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
                 Section {
                     Toggle("压缩后自动保存到相册", isOn: $autoSave)
                     Toggle("启动时继续未完成任务", isOn: $autoResume)
+                    Toggle("跳过实况照片", isOn: $skipLivePhoto)
                 } footer: {
-                    Text("关闭自动保存时，压缩结果会留在任务页，由你决定是否保存到相册。")
+                    Text("关闭自动保存时，压缩结果会留在任务页。开启跳过实况照片可避免动态视频片段丢失变为静态图。")
+                        .foregroundStyle(Duck.muted)
                 }
+                .tint(Duck.primary)
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
                 Section("相册权限") {
                     HStack {
                         Text("状态")
                         Spacer()
                         Text(authText)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Duck.muted)
                     }
                     if authStatus == .denied || authStatus == .restricted {
                         Button("去系统设置授权") {
@@ -50,30 +58,45 @@ struct SettingsView: View {
                                 UIApplication.shared.open(url)
                             }
                         }
+                        .foregroundStyle(Duck.accent)
                     }
                 }
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
                 Section("其他") {
                     Button("清理临时文件") {
                         // 只清理旧文件，不动进行中的任务（见 CleanupService.cleanLeftovers）
                         CleanupService.cleanLeftovers()
                         showCleanedAlert = true
                     }
+                    .foregroundStyle(Duck.accent)
                 }
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
                 Section {
-                    LabeledContent("版本", value: versionText)
+                    LabeledContent("版本") {
+                        Text(versionText)
+                            .monospacedDigit()
+                            .foregroundStyle(Duck.muted)
+                    }
                     LabeledContent("处理方式", value: "100% 本机离线")
                     LabeledContent("数据收集", value: "无")
                 } header: {
                     Text("关于")
                 } footer: {
                     Text("全程本机处理，不上传、不联网。高效格式体积更小，通用格式兼容性更好。")
+                        .foregroundStyle(Duck.muted)
                 }
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
             }
+            .scrollContentBackground(.hidden)
+            .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("设置")
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             }
-            .alert("已清理临时文件 🦆", isPresented: $showCleanedAlert) {
+            .alert("已清理临时文件", isPresented: $showCleanedAlert) {
                 Button("好的", role: .cancel) {}
             }
         }

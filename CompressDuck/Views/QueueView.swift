@@ -12,7 +12,7 @@ struct QueueView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     summaryCard
                     if let group = queue.batchSummary {
                         batchInfoCard(group)
@@ -26,14 +26,23 @@ struct QueueView: View {
                             onReplace: { Task { await queue.replaceOriginal(id: job.id) } }
                         )
                     }
-                    let skippedCount = queue.jobs.filter { $0.phase == .skipped }.count
-                    if skippedCount > 0 {
-                        // 已最优行折叠为一句摘要，让成功行独占列表
-                        Text("🦆 \(skippedCount) 个文件已是最优，未改动")
+                    let skippedJobs = queue.jobs.filter { $0.phase == .skipped }
+                    if !skippedJobs.isEmpty {
+                        let liveSkipped = skippedJobs.filter { ($0.record.errorText ?? "").contains("实况") }.count
+                        let optimalSkipped = skippedJobs.count - liveSkipped
+                        let summaryParts = [
+                            optimalSkipped > 0 ? "\(optimalSkipped) 个文件已是最优，未改动" : nil,
+                            liveSkipped > 0 ? "\(liveSkipped) 张实况照片已跳过（避免变为静态图）" : nil
+                        ].compactMap { $0 }
+                        // 已跳过行折叠为摘要，让成功行独占列表
+                        Label(summaryParts.joined(separator: " · "), systemImage: "info.circle")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Duck.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 8)
+                    }
+                    if queue.deletedOriginalsCount > 0 {
+                        recentlyDeletedHintCard
                     }
                     if queue.allFinished && !queue.deletePromptDismissed {
                         if !queue.replaceableJobs.isEmpty {
@@ -98,17 +107,23 @@ struct QueueView: View {
 
                 if doneJobs.isEmpty {
                     // 一个都没压成：如实说明原因，不庆祝
-                    Text(failed > 0 ? "没能压成 🦆" : "无需压缩 🦆")
-                        .font(.title2.weight(.heavy))
+                    Text(failed > 0 ? "没能压成" : "无需压缩")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Duck.ink)
                     Text(noCompressedReason(failed: failed, canceled: canceled, skipped: skipped))
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Duck.muted)
                 } else {
-                    Text(failed > 0 ? "嘎！大部分搞定 🎉" : "嘎！搞定 🎉")
-                        .font(.title2.weight(.heavy))
+                    Text(failed > 0 ? "嘎！大部分搞定" : "嘎！搞定")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Duck.ink)
+                    Rectangle()
+                        .fill(Duck.duckYellow)
+                        .frame(width: 44, height: 4)
+                        .clipShape(Capsule())
                     Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(max(0, totalIn - totalOut)))")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                 }
                 let summary = [
                     doneJobs.isEmpty ? nil : "完成 \(doneJobs.count)/\(queue.jobs.count)",
@@ -118,24 +133,25 @@ struct QueueView: View {
                 ].compactMap { $0 }.joined(separator: "，")
                 if !summary.isEmpty {
                     Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                 }
             } else {
                 Text("\(Int(queue.overallProgress * 100))%")
-                    .font(.system(size: 36, weight: .heavy, design: .rounded).monospacedDigit())
+                    .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Duck.ink)
                     .contentTransition(.numericText(value: queue.overallProgress))
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: queue.overallProgress)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: queue.overallProgress)
                 Text("正在处理第 \(queue.busyJobText) 项 · 本次已腾出 \(Fmt.bytes(queue.freedThisSession))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
                 ProgressView(value: queue.overallProgress)
                     .tint(Duck.accent)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(20)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Duck.surface))
+        .duckCard()
     }
 
     /// 一个都没压成时，如实说明原因
@@ -154,56 +170,68 @@ struct QueueView: View {
 
     /// 保存失败提示卡：autoSave 开启但保存入库失败的任务
     private var saveFailedCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Label("部分文件保存失败", systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline.weight(.bold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Duck.orange)
             Text("压缩已完成，但保存到相册失败（可能是权限或 iCloud 问题）。你可以在任务列表里单独重试保存或分享。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Duck.muted)
         }
-        .padding(14)
+        .padding(16)
+        .duckCard()
+    }
+
+    private var recentlyDeletedHintCard: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(Duck.accent)
+                .font(.subheadline)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("已移入相册「最近删除」")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Duck.ink)
+                Text("\(queue.deletedOriginalsCount) 个原片已移入「最近删除」，预计可腾出 \(Fmt.bytes(queue.deletedOriginalsBytes))。前往系统「照片 → 最近删除」清空后才会立即释放本机空间（否则会保留 30 天）。")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
         .duckCard()
     }
 
     private var deletePromptCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("删除原片？", systemImage: "trash.circle.fill")
-                .font(.subheadline.weight(.bold))
+            Label("删除原片？", systemImage: "trash")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Duck.ink)
             Text("压缩件已保存到相册，删除原片还可以再省 \(Fmt.bytes(queue.replaceableBytes))。系统会弹出确认，删除后无法恢复。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 10) {
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Duck.muted)
+            HStack(spacing: 12) {
                 Button {
                     Task { await queue.deleteOriginalsForDoneJobs() }
                 } label: {
                     Text("删除 \(queue.replaceableJobs.count) 个原片")
-                        .font(.subheadline.weight(.bold))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Duck.red)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(Color.red.opacity(0.12))
-                        )
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Duck.red.opacity(0.12)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SquishButtonStyle())
                 Button {
                     queue.deletePromptDismissed = true
                 } label: {
                     Text("保留原片")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemFill)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DuckSecondaryButtonStyle())
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .padding(16)
+        .duckCard()
     }
 
     private var bottomBar: some View {
@@ -214,12 +242,8 @@ struct QueueView: View {
                         Task { await queue.saveAllUnsaved() }
                     } label: {
                         Text("全部保存到相册")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemFill)))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DuckSecondaryButtonStyle())
                 }
                 Button {
                     if queue.unsavedJobs.isEmpty {
@@ -229,30 +253,20 @@ struct QueueView: View {
                     }
                 } label: {
                     Text("完成")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Duck.primary))
-                        .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DuckPrimaryButtonStyle())
             } else {
                 Button(role: .destructive) {
                     queue.cancelAll()
                 } label: {
                     Text("全部取消")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemFill)))
-                        .foregroundStyle(Color.red)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DuckSecondaryButtonStyle(foreground: Duck.red))
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.vertical, 12)
+        .background(Duck.paper.overlay(alignment: .top) { duckHairline() })
     }
 
     /// 完成收尾：清列表并回首页（"完成"按钮在有未保存文件时先走确认弹窗）
@@ -280,9 +294,10 @@ struct QueueView: View {
                 AssetThumbView(asset: job.asset, fileURL: job.fileURL)
                     .frame(width: 52, height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(job.record.filename)
                         .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Duck.ink)
                         .lineLimit(1)
                     statusLine
                     if job.phase == .compressing {
@@ -340,7 +355,7 @@ extension JobRow {
                 Text("已是最优，未改动")
             case .failed:
                 Text(job.record.errorText ?? "失败")
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(Duck.red)
             case .canceled:
                 Text("已取消")
             }
@@ -362,16 +377,17 @@ extension JobRow {
         case .waiting, .preparing, .downloading, .compressing:
             Button(action: onCancel) {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 34, height: 34)   // 扩展为 44pt 可命中区（图标视觉不变）
+                    .foregroundStyle(Duck.muted)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消此任务")
         case .saving:
             ProgressView()
+                .frame(minWidth: 44, minHeight: 44)
         case .done:
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if job.savedLocalID == nil, let url = job.outputURL {
                     // 未保存行收敛为"对比 + ··· 菜单（分享/保存）"，不再三按钮并排
                     Button("对比") { showCompare = true }
@@ -388,11 +404,10 @@ extension JobRow {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .frame(width: 34, height: 34)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .tint(Duck.accent)
                     .accessibilityLabel("更多操作（分享/保存）")
                 } else if job.savedLocalID != nil {
                     if job.record.replacedOriginal {
@@ -421,11 +436,10 @@ extension JobRow {
                     onRetry()
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .frame(width: 34, height: 34)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .tint(Duck.accent)
                 .accessibilityLabel("重试此任务")
             }
         case .canceled:
@@ -452,7 +466,7 @@ struct QualityCompareView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
                         comparePane(
                             title: "原片",
                             image: originalImage,
@@ -461,12 +475,12 @@ struct QualityCompareView: View {
                         comparePane(title: "压缩后", image: compressedImage, note: nil)
                     }
                     Text("提示：对齐同一位置，重点看暗部、文字边缘与噪点的差异")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("画质对比")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -479,26 +493,26 @@ struct QualityCompareView: View {
     }
 
     private func comparePane(title: String, image: UIImage?, note: String?) -> some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Duck.muted)
             ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(.tertiarySystemFill))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Duck.surfaceRaised)
                 if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 } else if note == nil {
                     ProgressView()
                 }
-                if let note {
+                if image == nil, let note {
                     Text(note)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(6)
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
+                        .padding(8)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -541,12 +555,12 @@ struct QualityCompareView: View {
 extension QueueView {
     @ViewBuilder
     func batchInfoCard(_ group: QueueManager.BatchSummary) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: group.videos > 0 && group.photos > 0 ? "square.stack.3d.up" : (group.videos > 0 ? "video.fill" : "photo.fill"))
-                .font(.system(.body, design: .rounded).weight(.semibold))
+        HStack(spacing: 12) {
+            Image(systemName: group.videos > 0 && group.photos > 0 ? "square.stack.3d.up" : (group.videos > 0 ? "video" : "photo"))
+                .font(.body.weight(.medium))
                 .foregroundStyle(Duck.accent)
             Text("\(group.countLabel) · \(group.kindLabel)\(group.sourceLabel)")
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Duck.ink)
             Spacer()
         }

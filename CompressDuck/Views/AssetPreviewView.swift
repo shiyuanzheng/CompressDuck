@@ -35,6 +35,7 @@ struct AssetPreviewView: View {
             }
             .navigationTitle(item.filename)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
@@ -47,6 +48,7 @@ struct AssetPreviewView: View {
                                 Image(systemName: "square.and.arrow.up")
                                     .foregroundStyle(.white)
                             }
+                            .accessibilityLabel("分享")
                         }
                     }
                 }

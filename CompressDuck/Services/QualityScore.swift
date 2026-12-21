@@ -29,14 +29,16 @@ enum QualityScore {
     }
 
     private static func grayscale(_ cg: CGImage) -> [UInt8]? {
-        let w = cg.width, h = cg.height
-        var pixels = [UInt8](repeating: 0, count: w * h)
+        // 统一绘制到固定 64x64 灰度缓冲，避免两图因宽高舍入差 1 像素导致 PSNR 计算失败
+        let side = 64
+        var pixels = [UInt8](repeating: 0, count: side * side)
         let ctx = CGContext(
-            data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+            data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
         )
         guard let ctx else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
         return pixels
     }
 

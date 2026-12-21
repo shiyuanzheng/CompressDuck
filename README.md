@@ -73,7 +73,7 @@ CompressDuck/
 
 ## 构建运行
 
-需要 macOS + Xcode 15.4 或 16+（iOS 17.0 SDK）。
+需要 macOS + Xcode 26+（iOS 26.0 SDK，视图层使用了 `.glassEffect` 液态玻璃 API）。
 
 ```bash
 # 安装 XcodeGen（或 brew install xcodegen）
@@ -83,7 +83,7 @@ open CompressDuck.xcodeproj
 
 1. Signing & Capabilities 里选择你的开发团队（Automatic 签名）。
 2. 建议**真机运行**（相册内容真实、HEVC 硬件编码）。模拟器可用，但相册内容有限，HEVC 导出行为可能与真机不同。
-3. iPhone 竖屏，iOS 17.0+。
+3. iPhone 竖屏，iOS 26.0+。
 
 > 说明：工程源码按 iOS 17 SDK API 逐个核对编写，但**未在本机编译验证**（当前开发机为 Windows，无法运行 Xcode）。
 > 若编译报错，基本都是 API 小签名差异，按 Xcode 提示微调即可；欢迎反馈。

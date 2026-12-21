@@ -33,8 +33,15 @@ struct CompressRecentVideosIntent: AppIntent {
 
         let container = try ModelContainer(for: CompressionRecord.self)
         let context = ModelContext(container)
-        var added = 0
-        for asset in assets {
+        let existing = (try? context.fetch(FetchDescriptor<CompressionRecord>())) ?? []
+        let activeIDs = Set(
+            existing
+                .filter { $0.status == .pending || $0.status == .running }
+                .map { $0.assetLocalID }
+        )
+
+        var addedRecords: [CompressionRecord] = []
+        for asset in assets where !activeIDs.contains(asset.localIdentifier) {
             let size = MediaLibrary.fileSize(of: asset) ?? 0
             let name = MediaLibrary.originalFilename(of: asset) ?? Fmt.defaultAssetName(asset)
             let record = CompressionRecord(
@@ -45,14 +52,23 @@ struct CompressRecentVideosIntent: AppIntent {
                 options: options
             )
             context.insert(record)
-            added += 1
+            addedRecords.append(record)
+        }
+        guard !addedRecords.isEmpty else {
+            return .result(dialog: "最近的视频已在压缩队列中")
         }
         try? context.save()
+        let addedIDs = Set(addedRecords.map(\.id))
 
         await MainActor.run {
-            QueueManager.sharedMain?.resumePendingIfEnabled()
+            guard let queue = QueueManager.sharedMain, let mainContext = queue.modelContext else { return }
+            let allMain = (try? mainContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
+            let recordsToEnqueue = allMain.filter { addedIDs.contains($0.id) }
+            if !recordsToEnqueue.isEmpty {
+                queue.enqueue(records: recordsToEnqueue)
+            }
         }
-        return .result(dialog: "嘎！已把 \(added) 个视频加入压缩队列")
+        return .result(dialog: "嘎！已把 \(addedRecords.count) 个视频加入压缩队列")
     }
 }
 

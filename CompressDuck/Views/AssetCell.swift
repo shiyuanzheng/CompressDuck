@@ -1,8 +1,7 @@
 import SwiftUI
 import Photos
 
-/// 素材网格单元格（对齐 VideoDuck）：
-/// 满贴正方形缩略图 + 右下大小/时长角标 + 左上"-X%"已压缩角标 + 选中黄框右上✓
+/// 素材网格单元格：响应式正方形缩略图 + 左上已压缩角标 + 底部时长/大小 + 选中黄框右上✓
 struct AssetCell: View {
     let asset: PHAsset
     let size: Int64?
@@ -14,26 +13,33 @@ struct AssetCell: View {
     @State private var image: UIImage?
     @State private var loadedKey: String = ""
 
-    private let gridSide: CGFloat = 130
-
     var body: some View {
         Button {
             DuckFeedback.selection()
             onTap()
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                baseImage
-                    .frame(width: gridSide, height: gridSide)
-                    .clipped()
-                HStack(alignment: .bottom) {
-                    compressBadge
-                    Spacer()
-                    durationBadge
-                    sizeBadge
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    baseImage
                 }
-                selectionOverlay
-            }
-            .contentShape(Rectangle())
+                .clipped()
+                .overlay(alignment: .topLeading) {
+                    compressBadge
+                        .padding(4)
+                }
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .bottom, spacing: 4) {
+                        durationBadge
+                        Spacer(minLength: 0)
+                        sizeBadge
+                    }
+                    .padding(4)
+                }
+                .overlay {
+                    selectionOverlay
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(asset.mediaType == .video ? "视频，\(size.map { Fmt.bytesShort($0) } ?? "")" : "照片，\(size.map { Fmt.bytesShort($0) } ?? "")")
@@ -43,29 +49,29 @@ struct AssetCell: View {
 
     private var baseImage: some View {
         ZStack {
-            Rectangle().fill(Color(.systemFill))
+            Rectangle().fill(Duck.surfaceRaised)
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: asset.mediaType == .video ? "video.fill" : "photo")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.white.opacity(0.75))
+                Image(systemName: asset.mediaType == .video ? "video" : "photo")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Duck.muted)
             }
         }
     }
 
-    /// 左上：已压缩标记（VideoDuck 的 -76% 紫角标）
+    /// 左上：已压缩标记（ink 深底白字，告别紫角标）
     @ViewBuilder
     private var compressBadge: some View {
         if let mark = compressMark, mark > 0.05 {
             Text("-\(Int(mark * 100))%")
-                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color(red: 0.42, green: 0.25, blue: 0.9)))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Duck.primary.opacity(0.92)))
         }
     }
 
@@ -74,11 +80,11 @@ struct AssetCell: View {
     private var durationBadge: some View {
         if asset.mediaType == .video && asset.duration > 0.5 {
             Text(Fmt.durationShort(asset.duration))
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.58)))
         }
     }
 
@@ -87,11 +93,11 @@ struct AssetCell: View {
     private var sizeBadge: some View {
         if let size, size > 0 {
             Text(Fmt.bytesShort(size))
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.58)))
         }
     }
 
@@ -99,13 +105,12 @@ struct AssetCell: View {
     private var selectionOverlay: some View {
         if isSelected {
             ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(Duck.primary, lineWidth: 4)
+                Rectangle()
+                    .strokeBorder(Duck.duckYellow, lineWidth: 3)
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Duck.primary)
-                    .shadow(color: .black.opacity(0.4), radius: 2)
-                    .padding(6)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(Duck.onYellow, Duck.duckYellow)
+                    .padding(4)
             }
         }
     }
@@ -116,7 +121,7 @@ struct AssetCell: View {
         loadedKey = key
         image = nil
         let scale = UIScreen.main.scale
-        let side = Int(gridSide * scale)
+        let side = Int(160 * scale)
         MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: side, height: side)) { img in
             Task { @MainActor in
                 if loadedKey == key, let img {

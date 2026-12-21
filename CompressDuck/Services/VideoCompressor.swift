@@ -89,6 +89,7 @@ enum VideoCompressor {
                 break
             }
             if status == .failed || status == .cancelled {
+                try? FileManager.default.removeItem(at: outURL)
                 if Task.isCancelled || shouldCancel() {
                     throw CancellationError()
                 }
@@ -170,8 +171,8 @@ enum VideoCompressor {
                 h = (h * scale / 2).rounded() * 2
             }
         }
-        let outW = Int(w)
-        let outH = Int(h)
+        let outW = max(2, (Int(w) / 2) * 2)
+        let outH = max(2, (Int(h) / 2) * 2)
 
         let videoReaderOutput = AVAssetReaderTrackOutput(
             track: videoTrack,
@@ -268,10 +269,12 @@ enum VideoCompressor {
                     if shouldCancel() {
                         reader.cancelReading()
                         writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: outURL)
                         finishOnce(.failure(CancellationError()))
                         return
                     }
                     guard let sb = videoReaderOutput.copyNextSampleBuffer() else {
+                        videoWriterInput.markAsFinished()
                         videoSourceDrained = true
                         break
                     }
@@ -307,6 +310,7 @@ enum VideoCompressor {
                         if shouldCancel() {
                             reader.cancelReading()
                             writer.cancelWriting()
+                            try? FileManager.default.removeItem(at: outURL)
                             finishOnce(.failure(CancellationError()))
                             return
                         }

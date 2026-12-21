@@ -20,10 +20,7 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("历史记录")
-            .background(Color(.systemGroupedBackground))
-            .onChange(of: retryRecord) { _, rec in
-                if rec != nil { showRetryImporter = true }
-            }
+            .background(Duck.paper.ignoresSafeArea())
             .fileImporter(
                 isPresented: $showRetryImporter,
                 allowedContentTypes: [.movie, .video, .image],
@@ -43,14 +40,16 @@ struct HistoryView: View {
     }
 
     private var emptyView: some View {
-        VStack(spacing: 10) {
-            Text("🦆")
-                .font(.system(size: 52))
+        VStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(Duck.muted)
             Text("还没有记录")
-                .font(.headline)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(Duck.ink)
             Text("去压缩第一个视频或照片试试")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Duck.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -70,35 +69,69 @@ struct HistoryView: View {
     private var list: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("累计腾出 \(Fmt.bytes(totalFreed))")
-                        .font(.title3.weight(.heavy))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("累计腾出")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Duck.muted)
+                    Text(Fmt.bytes(totalFreed))
+                        .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Duck.ink)
+                    Rectangle()
+                        .fill(Duck.duckYellow)
+                        .frame(width: 44, height: 4)
+                        .clipShape(Capsule())
                     Text("共 \(doneRecords.count) 个文件，平均省 \(avgText)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                 }
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .listRowBackground(Color.accentColor.opacity(0.15))
+                .listRowBackground(Duck.surface)
+                .listRowSeparatorTint(Duck.hairline)
             }
 
             Section("每周腾出空间") {
                 if weeklyChart.weeks.contains(where: { $0.value > 0 }) {
+                    let latestLabel = weeklyChart.weeks.last?.label
                     Chart(weeklyChart.weeks, id: \.label) { item in
                         BarMark(
                             x: .value("周", item.label),
                             y: .value("节省", item.value)
                         )
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(item.label == latestLabel ? Duck.duckYellow : Duck.primary.opacity(0.45))
                         .cornerRadius(4)
                     }
-                    .chartYAxisLabel(weeklyChart.unit)
-                    .frame(height: 140)
-                    .listRowBackground(Color.clear)
+                    .chartYAxis {
+                        AxisMarks(position: .leading) { _ in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                                .foregroundStyle(Duck.hairline)
+                            AxisValueLabel()
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Duck.muted)
+                        }
+                    }
+                    .chartXAxis {
+                        AxisMarks { _ in
+                            AxisValueLabel()
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Duck.muted)
+                        }
+                    }
+                    .chartYAxisLabel {
+                        Text(weeklyChart.unit)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Duck.muted)
+                    }
+                    .frame(height: 160)
+                    .padding(.vertical, 4)
+                    .listRowBackground(Duck.surface)
+                    .listRowSeparatorTint(Duck.hairline)
                 } else {
                     Text("压缩更多文件后，这里会展示每周节省空间趋势")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .listRowBackground(Color.clear)
+                        .foregroundStyle(Duck.muted)
+                        .listRowBackground(Duck.surface)
+                        .listRowSeparatorTint(Duck.hairline)
                 }
             }
 
@@ -106,6 +139,8 @@ struct HistoryView: View {
                 Section(g.key) {
                     ForEach(g.items) { r in
                         RecordRow(record: r, showsBackground: false)
+                            .listRowBackground(Duck.surface)
+                            .listRowSeparatorTint(Duck.hairline)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
                                     modelContext.delete(r)
@@ -115,6 +150,7 @@ struct HistoryView: View {
                                 if r.status == .failed {
                                     Button {
                                         retryRecord = r
+                                        showRetryImporter = true
                                     } label: {
                                         Label("重选文件", systemImage: "folder.badge.plus")
                                     }
@@ -136,6 +172,8 @@ struct HistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Duck.paper.ignoresSafeArea())
     }
 
     // MARK: 重选文件（中断恢复：failed 且 sourceGone 的记录）
@@ -145,23 +183,31 @@ struct HistoryView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
+            Task.detached(priority: .userInitiated) {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer {
+                    if scoped {
+                        url.stopAccessingSecurityScopedResource()
+                    }
                 }
-            }
-            do {
-                let item = try MediaLibrary.importFile(from: url)
-                record.sourceFilePath = item.fileURL?.path
-                record.inputBytes = item.size
-                record.statusRaw = JobStatus.pending.rawValue
-                record.errorText = nil
-                try? modelContext.save()
-                QueueManager.sharedMain?.enqueue(records: [record])
-                retryRecord = nil
-            } catch {
-                retryError = error.localizedDescription
+                do {
+                    let item = try MediaLibrary.importFile(from: url)
+                    await MainActor.run {
+                        // 清空原相册 ID，避免后续误将其当作相册素材触发"替换原片"删除
+                        record.assetLocalID = ""
+                        record.sourceFilePath = item.fileURL?.path
+                        record.inputBytes = item.size
+                        record.statusRaw = JobStatus.pending.rawValue
+                        record.errorText = nil
+                        try? modelContext.save()
+                        QueueManager.sharedMain?.enqueue(records: [record])
+                        retryRecord = nil
+                    }
+                } catch {
+                    await MainActor.run {
+                        retryError = error.localizedDescription
+                    }
+                }
             }
         case .failure(let error):
             retryError = error.localizedDescription
@@ -187,7 +233,7 @@ struct HistoryView: View {
             guard let start = cal.date(byAdding: .weekOfYear, value: -w, to: thisWeek) else { return nil }
             return (start, buckets[start] ?? 0)
         }
-        let useGB = (weeks.map(\.bytes).max() ?? 0) >= 500 * 1024 * 1024
+        let useGB = (weeks.map(\.bytes).max() ?? 0) >= 500_000_000
         let unit = useGB ? "GB" : "MB"
         let weeksScaled = weeks.map { week in
             (label: week.date.formatted(.dateTime.month().day()),
@@ -223,26 +269,28 @@ struct RecordRow: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.accentColor.opacity(0.18))
-                Image(systemName: record.kind == .video ? "video.fill" : "photo.on.rectangle")
-                    .foregroundStyle(Color.accentColor)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Duck.surfaceRaised)
+                Image(systemName: record.kind == .video ? "video" : "photo")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Duck.ink)
             }
             .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(record.filename)
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Duck.ink)
                     .lineLimit(1)
                 statusText
             }
             Spacer()
             badge
         }
-        .padding(showsBackground ? 10 : 0)
+        .padding(showsBackground ? 12 : 0)
         .background(
             Group {
                 if showsBackground {
-                    RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemGroupedBackground))
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Duck.surfaceRaised)
                 }
             }
         )
@@ -252,21 +300,36 @@ struct RecordRow: View {
     private var statusText: some View {
         switch record.status {
         case .done:
-            Text("\(Fmt.bytes(record.inputBytes)) → \(Fmt.bytes(record.outputBytes))")
-            if let q = record.qualityScore {
-                Text(" · 画质 \(q) 分").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 0) {
+                Text("\(Fmt.bytes(record.inputBytes)) → \(Fmt.bytes(record.outputBytes))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
+                if let q = record.qualityScore {
+                    Text(" · 画质 \(q) 分")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
+                }
             }
         case .skipped:
             Text("已是最优，未改动")
+                .font(.caption)
+                .foregroundStyle(Duck.muted)
         case .failed:
             Text(record.errorText ?? "失败")
+                .font(.caption)
                 .foregroundStyle(Duck.red)
         case .pending:
             Text("待处理")
+                .font(.caption)
+                .foregroundStyle(Duck.muted)
         case .running:
             Text("处理中")
+                .font(.caption)
+                .foregroundStyle(Duck.muted)
         case .canceled:
             Text("已取消")
+                .font(.caption)
+                .foregroundStyle(Duck.muted)
         }
     }
 

@@ -7,6 +7,7 @@ struct LibraryPickerView: View {
     var onStart: ([PickedItem], CompressionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum SortOrder: String, CaseIterable, Identifiable {
         case timeDesc        // 默认：最新在前
@@ -46,13 +47,11 @@ struct LibraryPickerView: View {
     @State private var showFileImporter = false
     @State private var importError: String?
     @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
-    @State private var showSortMenu = false
     @State private var previewItem: PickedItem?
     @State private var previewItemSet = false
     @State private var selectLimitReached = false
-    @State private var isLoadingAssets = false
     @State private var renderCount = 120
-    @State private var scanVersion = 0
+    @State private var scanTask: Task<Void, Never>?
     @State private var shareSelected = false
     @State private var shareLimitReached = false
     /// true = sheet 内容已切换为队列页（原位替换，无 present/dismiss 竞态）
@@ -91,6 +90,7 @@ struct LibraryPickerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .task { await prepare() }
+            .onDisappear { scanTask?.cancel() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 authStatus = MediaLibrary.authStatus
                 refreshIfAuthorized()
@@ -221,21 +221,31 @@ struct LibraryPickerView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Text(headerTitle)
-                        .font(.system(.body, design: .rounded).weight(.semibold))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
                     Image(systemName: "chevron.down")
-                        .font(.caption.weight(.bold))
+                        .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(Duck.ink)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(Capsule().fill(Duck.surface).glassEffect(.regular.interactive()))
+                .padding(.vertical, 12)
+                .background(
+                    Capsule()
+                        .fill(Duck.surface)
+                        .overlay(Capsule().strokeBorder(Duck.hairline, lineWidth: 0.5))
+                )
             }
 
             Spacer()
 
             Menu {
+                Picker("排序", selection: $sort) {
+                    ForEach(SortOrder.allCases) { order in
+                        Text(order.title).tag(order)
+                    }
+                }
+                Divider()
                 Picker("大小", selection: $sizeFilterBytes) {
                     ForEach(sizeOptions()) { opt in
                         Text(opt.label).tag(opt.bytes)
@@ -266,7 +276,7 @@ struct LibraryPickerView: View {
             }
             .buttonStyle(SquishButtonStyle())
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
 
@@ -283,16 +293,20 @@ struct LibraryPickerView: View {
 
     private func glassIcon(systemName: String, label: String, highlight: Bool = false) -> some View {
         Image(systemName: systemName)
-            .font(.system(.body, design: .rounded).weight(.semibold))
+            .font(.body.weight(.medium))
             .foregroundStyle(highlight ? Duck.accent : Duck.ink)
             .frame(width: 44, height: 44)
-            .background(Circle().fill(Duck.surface).glassEffect(.regular.interactive()))
+            .background(
+                Circle()
+                    .fill(Duck.surface)
+                    .overlay(Circle().strokeBorder(highlight ? Duck.accent.opacity(0.45) : Duck.hairline, lineWidth: 0.5))
+            )
             .accessibilityLabel(label)
     }
 
     private func switchKind(_ kind: MediaKind?) {
         DuckFeedback.selection()
-        withAnimation(.snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : DuckMotion.snap) {
             filter = kind
             sizeFilterBytes = 0
         }
@@ -372,14 +386,15 @@ struct LibraryPickerView: View {
     }
 
     private var fileSection: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             ForEach(pickedFiles) { f in
-                HStack(spacing: 10) {
-                    Image(systemName: f.kind == .video ? "video.fill" : "photo")
+                HStack(spacing: 12) {
+                    Image(systemName: f.kind == .video ? "video" : "photo")
                         .foregroundStyle(Duck.accent)
                         .frame(width: 24)
                     Text(f.filename)
                         .font(.subheadline)
+                        .foregroundStyle(Duck.ink)
                         .lineLimit(1)
                     Spacer()
                     Text(Fmt.bytes(f.size))
@@ -389,19 +404,20 @@ struct LibraryPickerView: View {
                         removeFile(id: f.id)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 34, height: 34)   // 44pt 可命中区（图标视觉不变）
+                            .font(.body)
+                            .foregroundStyle(Duck.muted)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("移除 \(f.filename)")
                 }
             }
         }
-        .padding(12)
-        .duckCard()
         .padding(.horizontal, 12)
-        .padding(.top, 6)
+        .padding(.vertical, 8)
+        .duckCard()
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
     }
 
     /// 加载态：fetchResult 尚未就绪（首帧到 prepare 完成之间），全出血铺满
@@ -410,37 +426,23 @@ struct LibraryPickerView: View {
             ProgressView()
             Text("正在整理相册…")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Duck.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Duck.paper.ignoresSafeArea())
     }
 
     private var emptyView: some View {
-        VStack(spacing: 10) {
-            Text("🦆")
-                .font(.system(size: 52))
+        VStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(Duck.muted)
             Text(sizeFilterBytes > 0 ? "没有符合大小筛选的素材" : "这里空空如也")
-                .font(.headline)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(Duck.ink)
             Text(sizeFilterBytes > 0 ? "试试放宽条件" : "相册里没有符合条件的素材")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Duck.paper.ignoresSafeArea())
-    }
-
-    private var permissionView: some View {
-        VStack(spacing: 16) {
-            Text("🦆")
-                .font(.system(size: 56))
-            Text("需要访问你的相册")
-                .font(.title3.weight(.semibold))
-            Text("压缩鸭需要读取相册来选择要压缩的视频和照片，所有处理都在本机完成。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+                .foregroundStyle(Duck.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Duck.paper.ignoresSafeArea())
@@ -448,18 +450,40 @@ struct LibraryPickerView: View {
 
     private func permissionView(isDenied: Bool) -> some View {
         VStack(spacing: 16) {
-            permissionView
+            Image(systemName: "photo.stack")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(Duck.muted)
+            Text("需要访问你的相册")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Duck.ink)
+            Text("压缩鸭需要读取相册来选择要压缩的视频和照片，所有处理都在本机完成。")
+                .font(.subheadline)
+                .foregroundStyle(Duck.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
             if isDenied {
-                Button("去系统设置授权") { openSettings() }
-                    .buttonStyle(.borderedProminent)
+                Button {
+                    openSettings()
+                } label: {
+                    Text("去系统设置授权")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Duck.primary))
+                }
+                .buttonStyle(SquishButtonStyle())
+                .padding(.top, 8)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Duck.paper.ignoresSafeArea())
     }
 
     /// 底部操作条：单行统计 + 大按钮（大小扫描静默后台进行，大小逐格原位补上）
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Button {
                     if let first = allPicked.first {
                         previewItem = first
@@ -469,19 +493,19 @@ struct LibraryPickerView: View {
                     Image(systemName: "play.circle")
                         .font(.system(size: 22))
                         .foregroundStyle(Duck.ink)
-                        .frame(width: 40, height: 40)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
                 .accessibilityLabel("预览第一个选中项")
-                .opacity(allPicked.isEmpty ? 0.4 : 1)
+                .opacity(allPicked.isEmpty ? 0.35 : 1)
                 Text(bottomSummary)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.ink)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer()
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
                 Button {
                     if allPicked.count > Self.shareLimit {
                         shareLimitReached = true
@@ -492,41 +516,40 @@ struct LibraryPickerView: View {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 20))
                         .foregroundStyle(Duck.ink)
-                        .frame(width: 40, height: 40)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
-                .opacity(allPicked.isEmpty ? 0.4 : 1)
+                .opacity(allPicked.isEmpty ? 0.35 : 1)
                 .accessibilityLabel("分享选中项")
                 Button {
                     showSetup = true
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(.headline, design: .rounded).weight(.bold))
+                            .font(.subheadline.weight(.semibold))
                         Text("下一步")
-                            .font(.system(.headline, design: .rounded).weight(.bold))
+                            .font(.subheadline.weight(.semibold))
                             .fixedSize()
                     }
-                        .foregroundStyle(allPicked.isEmpty ? Duck.muted : .white)
-                        .padding(.horizontal, 26)
-                        .padding(.vertical, 15)
-                        .background(Capsule().fill(allPicked.isEmpty ? Duck.hairline : Duck.primary))
+                    .foregroundStyle(allPicked.isEmpty ? Duck.muted : .white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(allPicked.isEmpty ? Duck.surfaceRaised : Duck.primary))
                 }
                 .buttonStyle(SquishButtonStyle())
                 .disabled(allPicked.isEmpty)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
         }
-        .background(.ultraThinMaterial)
+        .background(Duck.paper.overlay(alignment: .top) { duckHairline() })
     }
 
     private var bottomSummary: String {
         if allPicked.isEmpty {
-            return assetCount > 0 ? "共 \(assetCount) 项 · 点选要压缩的素材" : "相册里没有符合条件的素材"
+            return assetCount > 0 ? "共 \(assetCount) 项" : "暂无素材"
         }
         return "已选 \(allPicked.count) 项 · \(Fmt.bytes(pickedTotal))"
     }
@@ -588,50 +611,64 @@ struct LibraryPickerView: View {
         }
         guard !needScan.isEmpty else { return }
 
-        Task.detached {
-            var s: [String: Int64] = [:]
-            var n: [String: String] = [:]
+        scanTask?.cancel()
+        scanTask = Task.detached {
+            var batchS: [String: Int64] = [:]
+            var batchN: [String: String] = [:]
+            var allS: [String: Int64] = [:]
+            var allN: [String: String] = [:]
             var sinceFlush = 0
             for a in needScan {
+                if Task.isCancelled { return }
+                let id = a.localIdentifier
                 if let info = MediaLibrary.resourceInfo(of: a) {
-                    s[a.localIdentifier] = info.size
-                    n[a.localIdentifier] = info.name ?? Fmt.defaultAssetName(a)
+                    let name = info.name ?? Fmt.defaultAssetName(a)
+                    batchS[id] = info.size
+                    batchN[id] = name
+                    allS[id] = info.size
+                    allN[id] = name
                 } else {
-                    s[a.localIdentifier] = 0
-                    n[a.localIdentifier] = Fmt.defaultAssetName(a)
+                    let name = Fmt.defaultAssetName(a)
+                    batchS[id] = 0
+                    batchN[id] = name
+                    allS[id] = 0
+                    allN[id] = name
                 }
                 sinceFlush += 1
-                // 渐进回传：每 500 条刷新一次 UI（而不是全部扫完才回传）
+                // 渐进回传：仅传本批 500 条增量，避免 O(N^2) 字典拷贝
                 if sinceFlush >= 500 {
-                    let batchS = s
-                    let batchN = n
+                    let flushS = batchS
+                    let flushN = batchN
+                    batchS.removeAll(keepingCapacity: true)
+                    batchN.removeAll(keepingCapacity: true)
                     sinceFlush = 0
                     await MainActor.run {
-                        self.sizes.merge(batchS) { _, new in new }
-                        self.names.merge(batchN) { _, new in new }
-                        // 仅当排序/筛选依赖大小时才全量重排；时间排序下 sizes 是 @State，
-                        // 可见格子会自动原位更新——每批重排 2.9 万项正是首开卡死的元凶
+                        self.sizes.merge(flushS) { _, new in new }
+                        self.names.merge(flushN) { _, new in new }
                         if self.sort == .sizeDesc || self.sort == .sizeAsc || self.sizeFilterBytes > 0 {
                             self.rebuildDisplayList()
                         }
                     }
                 }
             }
+            if Task.isCancelled { return }
             // 写回缓存（合并到旧缓存上，更新 token）
             var store = SizeScanCache.load()
             for a in needScan {
                 store.entries[a.localIdentifier] = SizeScanCache.Entry(
-                    size: s[a.localIdentifier] ?? 0,
-                    name: n[a.localIdentifier] ?? Fmt.defaultAssetName(a)
+                    size: allS[a.localIdentifier] ?? 0,
+                    name: allN[a.localIdentifier] ?? Fmt.defaultAssetName(a)
                 )
             }
             store.modToken = SizeScanCache.currentToken()
             SizeScanCache.save(store)
-            let finalS = s
-            let finalN = n
+            let flushS = batchS
+            let flushN = batchN
             await MainActor.run {
-                self.sizes.merge(finalS) { _, new in new }
-                self.names.merge(finalN) { _, new in new }
+                if !flushS.isEmpty {
+                    self.sizes.merge(flushS) { _, new in new }
+                    self.names.merge(flushN) { _, new in new }
+                }
                 self.rebuildDisplayList()
             }
         }
@@ -740,20 +777,38 @@ struct LibraryPickerView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer {
-                    if scoped {
-                        url.stopAccessingSecurityScopedResource()
+            Task.detached(priority: .userInitiated) {
+                var imported: [PickedItem] = []
+                var firstError: String?
+                for url in urls {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if scoped {
+                            url.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    do {
+                        let item = try MediaLibrary.importFile(from: url)
+                        imported.append(item)
+                    } catch {
+                        if firstError == nil {
+                            firstError = error.localizedDescription
+                        }
                     }
                 }
-                do {
-                    let item = try MediaLibrary.importFile(from: url)
-                    if !pickedFiles.contains(where: { f in f.filename == item.filename && f.size == item.size }) {
-                        pickedFiles.append(item)
+                let finalImported = imported
+                let finalError = firstError
+                await MainActor.run {
+                    for item in finalImported {
+                        if !pickedFiles.contains(where: { f in f.filename == item.filename && f.size == item.size }) {
+                            pickedFiles.append(item)
+                        } else if let dupURL = item.fileURL {
+                            try? FileManager.default.removeItem(at: dupURL)
+                        }
                     }
-                } catch {
-                    importError = error.localizedDescription
+                    if let finalError {
+                        importError = finalError
+                    }
                 }
             }
         case .failure(let error):

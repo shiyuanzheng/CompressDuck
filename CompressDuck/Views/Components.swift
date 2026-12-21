@@ -1,20 +1,43 @@
 import SwiftUI
 import Photos
 
-/// 公共小组件：主按钮、进度环、徽章、缩略图
+/// 公共小组件：主/次按钮、进度环、徽章、缩略图
 struct DuckPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(.headline, design: .rounded).weight(.bold))
+            .font(.headline.weight(.semibold))
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
+            .padding(.vertical, 16)
             .background(Capsule().fill(Duck.primary))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(
+                reduceMotion ? nil : DuckMotion.press,
+                value: configuration.isPressed
+            )
+    }
+}
+
+struct DuckSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var foreground: Color = Duck.ink
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(foreground)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                Capsule()
+                    .fill(Duck.surfaceRaised)
+                    .overlay(Capsule().strokeBorder(Duck.hairline, lineWidth: 0.5))
+            )
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(
-                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.6),
+                reduceMotion ? nil : DuckMotion.press,
                 value: configuration.isPressed
             )
     }
@@ -50,10 +73,10 @@ struct TagBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(color.opacity(0.15)))
+            .font(.caption.weight(.medium).monospacedDigit())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(color.opacity(0.14)))
             .foregroundStyle(color)
     }
 }
@@ -70,14 +93,14 @@ struct AssetThumbView: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(Color(.tertiarySystemFill))
+            Rectangle().fill(Duck.surfaceRaised)
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 Image(systemName: placeholderName)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Duck.muted)
             }
         }
         .task(id: thumbKey) { load() }
@@ -85,12 +108,12 @@ struct AssetThumbView: View {
 
     private var placeholderName: String {
         if let asset {
-            return asset.mediaType == .video ? "video.fill" : "photo"
+            return asset.mediaType == .video ? "video" : "photo"
         }
         if let fileURL, MediaLibrary.mediaKind(of: fileURL) == .video {
-            return "video.fill"
+            return "video"
         }
-        return "doc.fill"
+        return "doc"
     }
 
     private func load() {

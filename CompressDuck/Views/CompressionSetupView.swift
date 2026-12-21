@@ -1,12 +1,14 @@
 import SwiftUI
 import Photos
 
-/// 压缩设置：模式（画质/体积优先）+ 档位卡片 + 高级选项 + 开始按钮
+/// 压缩设置：3 个场景化极简预设 + 折叠高级选项 + 实时预计可省
 struct CompressionSetupView: View {
     var items: [PickedItem]
     var onStart: ([PickedItem], CompressionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SettingsKeys.skipLivePhoto) private var skipLivePhoto: Bool = true
 
     private enum CompressMode: String, CaseIterable, Identifiable {
         case quality
@@ -14,8 +16,54 @@ struct CompressionSetupView: View {
         var id: String { rawValue }
         var title: String {
             if self == .quality { return "画质优先" }
-            return "体积优先（视频压到目标大小）"
+            return "体积优先"
         }
+    }
+
+    private enum ScenarioPreset: String, CaseIterable, Identifiable {
+        case balanced1080
+        case keep4K
+        case maxSpace720
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .balanced1080: return "省心瘦身 · 1080p HEVC"
+            case .keep4K: return "保留 4K · 仅降码率"
+            case .maxSpace720: return "极致腾空间 · 720p"
+            }
+        }
+
+        var badge: String? {
+            self == .balanced1080 ? "推荐" : nil
+        }
+
+        var subtitle: String {
+            switch self {
+            case .balanced1080: return "画质与体积平衡，适合日常急救清理"
+            case .keep4K: return "尽量保住原始清晰度，适合珍贵画面"
+            case .maxSpace720: return "最大化释放空间，适合录屏与旧视频"
+            }
+        }
+
+        var tier: QualityTier {
+            switch self {
+            case .balanced1080: return .medium
+            case .keep4K: return .high
+            case .maxSpace720: return .low
+            }
+        }
+
+        var cap: ResolutionCap {
+            switch self {
+            case .balanced1080: return .f1080
+            case .keep4K: return .uhd
+            case .maxSpace720: return .f720
+            }
+        }
+
+        var format: OutputFormat { .hevc }
     }
 
     private struct TargetOption: Identifiable {
@@ -32,6 +80,8 @@ struct CompressionSetupView: View {
     @State private var fps: FpsCap = CompressionSetupView.initialFps()
     @State private var targetBytes: Int64 = 25 * 1024 * 1024
     @State private var photoQualityOverride: Double?
+    @State private var advancedExpanded = false
+    @State private var isStarting = false
 
     private var hasVideos: Bool {
         items.contains { $0.kind == .video }
@@ -41,8 +91,17 @@ struct CompressionSetupView: View {
         items.contains { $0.kind == .photo }
     }
 
-    private var hasLivePhotos: Bool {
-        items.contains { $0.isLivePhoto }
+    private var livePhotoCount: Int {
+        items.filter { $0.isLivePhoto }.count
+    }
+
+    private var activePreset: ScenarioPreset? {
+        guard mode == .quality, photoQualityOverride == nil, audio == .keep, fps == .original else {
+            return nil
+        }
+        return ScenarioPreset.allCases.first { p in
+            p.tier == tier && p.cap == cap && p.format == format
+        }
     }
 
     private static func initialTier() -> QualityTier {
@@ -51,7 +110,7 @@ struct CompressionSetupView: View {
     }
     private static func initialCap() -> ResolutionCap {
         let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultCap) ?? ""
-        return ResolutionCap(rawValue: raw) ?? .original
+        return ResolutionCap(rawValue: raw) ?? .f1080
     }
     private static func initialFormat() -> OutputFormat {
         let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultFormat) ?? ""
@@ -98,21 +157,21 @@ struct CompressionSetupView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     summaryHeader
-                    modeSection
-                    tierCards
-                    advancedSection
-                    if hasLivePhotos {
+                    presetCards
+                    if livePhotoCount > 0 {
                         livePhotoNote
                     }
-                    Label("全程本机处理，不上传、不联网", systemImage: "lock.shield.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    advancedSection
+                    Label("全程本机处理，不上传、不联网", systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
+                        .padding(.top, 4)
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Duck.paper.ignoresSafeArea())
             .navigationTitle("压缩设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,28 +184,170 @@ struct CompressionSetupView: View {
     }
 
     private var summaryHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if hasUnknownSizes {
-                Text("已选 \(items.count) 项 · 大小统计中…")
-                    .font(.headline)
-            } else {
-                Text("已选 \(items.count) 项 · 原始共 \(Fmt.bytes(totalInput))")
-                    .font(.headline)
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Duck.duckYellow)
+                .frame(width: 4)
+                .padding(.vertical, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                if hasUnknownSizes {
+                    Text("已选 \(items.count) 项 · 大小统计中…")
+                        .font(.headline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Duck.ink)
+                } else {
+                    Text("已选 \(items.count) 项 · 原始共 \(Fmt.bytes(totalInput))")
+                        .font(.headline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Duck.ink)
+                }
+                Text("预计输出约 \(Fmt.bytes(estimate))，可省 \(Fmt.percent(savingRatio))")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
             }
-            Text("预计输出 ≈ \(Fmt.bytes(estimate))，可省 \(Fmt.percent(savingRatio))")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
+        .duckCard()
+    }
+
+    private var presetCards: some View {
+        VStack(spacing: 12) {
+            ForEach(ScenarioPreset.allCases) { preset in
+                Button {
+                    withAnimation(reduceMotion ? nil : DuckMotion.snap) {
+                        applyPreset(preset)
+                    }
+                } label: {
+                    presetCard(preset)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func applyPreset(_ preset: ScenarioPreset) {
+        mode = .quality
+        tier = preset.tier
+        cap = preset.cap
+        format = preset.format
+        audio = .keep
+        fps = .original
+        photoQualityOverride = nil
+    }
+
+    private func presetCard(_ preset: ScenarioPreset) -> some View {
+        let isSelected = activePreset == preset
+        return HStack(spacing: 12) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(isSelected ? Duck.primary : Duck.muted.opacity(0.6))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(preset.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Duck.ink)
+                    if let badge = preset.badge {
+                        Text(badge)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Duck.duckYellow.opacity(0.32)))
+                            .foregroundStyle(Duck.ink)
+                    }
+                }
+                Text(preset.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(Duck.muted)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("约省 \(Fmt.percent(estimateRatio(for: preset)))")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Duck.green)
+                Text("约 \(Fmt.bytes(estimateBytes(for: preset)))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
+            }
+        }
+        .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color.accentColor.opacity(0.18))
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Duck.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(isSelected ? Duck.primary : Duck.hairline, lineWidth: isSelected ? 1.5 : 0.5)
+                )
         )
     }
 
+    private var livePhotoNote: some View {
+        Toggle(isOn: $skipLivePhoto) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("跳过 \(livePhotoCount) 张实况照片")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Duck.ink)
+                Text(skipLivePhoto ? "已默认保护，避免动态片段丢失变为静态图" : "关闭后实况照片会被压成静态图")
+                    .font(.caption)
+                    .foregroundStyle(Duck.muted)
+            }
+        }
+        .tint(Duck.primary)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Duck.orange.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Duck.orange.opacity(0.24), lineWidth: 0.5)
+                )
+        )
+    }
+
+    private var advancedSection: some View {
+        DisclosureGroup(isExpanded: $advancedExpanded) {
+            VStack(spacing: 12) {
+                modeSection
+                duckHairline()
+                capRow
+                duckHairline()
+                formatRow
+                duckHairline()
+                audioRow
+                duckHairline()
+                fpsRow
+                if hasPhotos {
+                    duckHairline()
+                    qualitySlider
+                }
+            }
+            .padding(.top, 12)
+        } label: {
+            HStack {
+                Text("高级选项")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Duck.ink)
+                Spacer()
+                if activePreset == nil {
+                    Text("已自定义")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Duck.accent)
+                } else {
+                    Text("目标体积 / 音轨 / 帧率")
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
+                }
+            }
+        }
+        .tint(Duck.muted)
+        .padding(16)
+        .duckCard()
+    }
+
     private var modeSection: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("压缩模式")
+                .font(.subheadline)
+                .foregroundStyle(Duck.ink)
             Picker("压缩模式", selection: $mode) {
                 ForEach(CompressMode.allCases) { m in
                     Text(m.title).tag(m)
@@ -161,41 +362,33 @@ struct CompressionSetupView: View {
                                 targetBytes = opt.bytes
                             } label: {
                                 Text(opt.label)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
                                     .background(
                                         Capsule().fill(
                                             targetBytes == opt.bytes
-                                                ? Color.accentColor
-                                                : Color(.tertiarySystemFill)
+                                                ? Duck.primary
+                                                : Duck.surfaceRaised
                                         )
                                     )
-                                    .foregroundStyle(targetBytes == opt.bytes ? Color.black : Color.primary)
+                                    .foregroundStyle(targetBytes == opt.bytes ? .white : Duck.ink)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.top, 10)
-                    Text("视频将尽量压到目标体积；照片仍按下方档位压缩")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text("视频将尽量压到目标体积；照片仍按当前档位压缩")
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 6)
                 } else {
                     Text("本次选择里没有视频，体积优先只对视频生效")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(Duck.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 8)
                 }
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(mode == .targetSize ? Duck.primary.opacity(0.16) : Color(.secondarySystemGroupedBackground))
-        )
     }
 
     private func targetOptions() -> [TargetOption] {
@@ -209,13 +402,14 @@ struct CompressionSetupView: View {
     }
 
     private var qualitySlider: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("照片质量细调")
+                    .foregroundStyle(Duck.ink)
                 Spacer()
                 Text("\(Int((photoQualityOverride ?? tier.photoQuality) * 100))%")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Duck.muted)
             }
             Slider(
                 value: Binding(
@@ -224,94 +418,9 @@ struct CompressionSetupView: View {
                 ),
                 in: 0.35...0.95
             )
-            .tint(Color.accentColor)
+            .tint(Duck.accent)
             .accessibilityLabel("照片质量")
         }
-    }
-
-    private var tierCards: some View {
-        VStack(spacing: 10) {
-            ForEach(QualityTier.allCases) { t in
-                Button {
-                    tier = t
-                    photoQualityOverride = nil
-                } label: {
-                    tierCard(t)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func tierCard(_ t: QualityTier) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: tier == t ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(tier == t ? Color.accentColor : Color.secondary)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(t.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.primary)
-                Text(t.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("省 ~\(Fmt.percent(estimateRatio(t)))")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Color.green)
-                Text("≈ \(Fmt.bytes(estimateFor(t)))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.secondarySystemGroupedBackground))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(Color.accentColor, lineWidth: 2)
-                        .opacity(tier == t ? 1 : 0)
-                )
-        )
-    }
-
-    private var livePhotoNote: some View {
-        Label("实况照片会被压成静态图片，动态效果不会保留", systemImage: "info.circle")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.1)))
-    }
-
-    private var advancedSection: some View {
-        DisclosureGroup {
-            VStack(spacing: 0) {
-                capRow
-                Divider()
-                formatRow
-                Divider()
-                audioRow
-                Divider()
-                fpsRow
-                if hasPhotos {
-                    Divider()
-                    qualitySlider
-                }
-            }
-            .padding(.top, 10)
-        } label: {
-            Text("高级选项")
-                .font(.subheadline.weight(.semibold))
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
     }
 
     private var capRow: some View {
@@ -326,6 +435,7 @@ struct CompressionSetupView: View {
             .pickerStyle(.menu)
         }
     }
+
     private var formatRow: some View {
         HStack {
             Text("输出格式")
@@ -365,8 +475,6 @@ struct CompressionSetupView: View {
         }
     }
 
-    @State private var isStarting = false
-
     private var startBar: some View {
         Button {
             guard !isStarting else { return }
@@ -377,31 +485,33 @@ struct CompressionSetupView: View {
             HStack(spacing: 8) {
                 if isStarting {
                     ProgressView()
-                        .tint(Duck.ink)
+                        .tint(.white)
                 }
-                Text(isStarting ? "正在添加任务…" : "开始压缩（\(items.count) 项 · 预计输出 ≈ \(Fmt.bytes(estimate))）")
+                Text(isStarting ? "正在添加任务…" : "开始压缩（\(items.count) 项）")
+                    .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
         }
         .buttonStyle(DuckPrimaryButtonStyle())
         .disabled(isStarting)
         .opacity(isStarting ? 0.7 : 1)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.vertical, 12)
+        .background(Duck.paper.overlay(alignment: .top) { duckHairline() })
     }
 
-    private func estimateFor(_ t: QualityTier) -> Int64 {
-        var opts = effectiveOptions
-        opts.tier = t
-        opts.photoQualityOverride = nil
+    private func estimateBytes(for preset: ScenarioPreset) -> Int64 {
+        let opts = CompressionOptions(
+            tier: preset.tier,
+            cap: preset.cap,
+            format: preset.format
+        )
         return CompressionOptions.estimate(items: items, options: opts)
     }
 
-    private func estimateRatio(_ t: QualityTier) -> Double {
+    private func estimateRatio(for preset: ScenarioPreset) -> Double {
         guard totalInput > 0 else { return 0 }
-        return max(0, 1 - Double(estimateFor(t)) / Double(totalInput))
+        return max(0, 1 - Double(estimateBytes(for: preset)) / Double(totalInput))
     }
 
     private func persistDefaults() {

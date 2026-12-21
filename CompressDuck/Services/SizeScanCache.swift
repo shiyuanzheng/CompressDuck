@@ -44,28 +44,38 @@ enum SizeScanCache {
     /// 轻量代币：用"最近一次相册变化计数"。PHPhotoLibrary 没有公开计数器，
     /// 用 changeObserver 收到的每次 insert/update/delete 都 +1 的本地计数即可；
     /// 冷启动时对比缓存里的 token，一致=相册没变，直接复用。
+    private static let tokenLock = NSLock()
+    private static let marksLock = NSLock()
+
     static func currentToken() -> Int64 {
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
         let n = UserDefaults.standard.object(forKey: "duck.album.mod.token") as? Int64
         return n ?? 0
     }
 
     static func bumpToken() {
-        UserDefaults.standard.set(currentToken() + 1, forKey: "duck.album.mod.token")
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        let n = (UserDefaults.standard.object(forKey: "duck.album.mod.token") as? Int64) ?? 0
+        UserDefaults.standard.set(n + 1, forKey: "duck.album.mod.token")
     }
 }
 
 /// 全局相册变更监听：任何增删改都让缓存失效（bump token）
 enum AlbumChangeWatcher {
     private static var registered = false
+    /// PHPhotoLibrary.register 不保证强持有观察者，必须保留强引用否则会被立即释放
+    private static var observer: PHPhotoLibraryChangeObserverProxy?
 
     static func start() {
         guard !registered else { return }
         registered = true
-        PHPhotoLibrary.shared().register(
-            PHPhotoLibraryChangeObserverProxy(onChange: {
-                SizeScanCache.bumpToken()
-            })
-        )
+        let proxy = PHPhotoLibraryChangeObserverProxy(onChange: {
+            SizeScanCache.bumpToken()
+        })
+        observer = proxy
+        PHPhotoLibrary.shared().register(proxy)
     }
 }
 
@@ -110,6 +120,8 @@ extension SizeScanCache {
     }
 
     static func markCompressed(assetLocalID: String, savedPercent: Double) {
+        marksLock.lock()
+        defer { marksLock.unlock() }
         var marks = loadMarks()
         marks[assetLocalID] = CompressMark(savedPercent: savedPercent, date: Date())
         saveMarks(marks)

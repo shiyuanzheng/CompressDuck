@@ -36,6 +36,7 @@ enum MediaLibrary {
 
     private static let snapshotURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("duck_asset_snapshot.json")
     }()
 
@@ -142,6 +143,35 @@ enum MediaLibrary {
         PHAssetResource.assetResources(for: asset).first?.originalFilename
     }
 
+    /// 判断主资源是否已在本机（区分“本机占用”与“iCloud 云端占位”）
+    static func isLocallyAvailable(of asset: PHAsset) -> Bool {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let preferred: [PHAssetResourceType] = asset.mediaType == .video
+            ? [.video, .fullSizeVideo]
+            : [.photo, .fullSizePhoto]
+        let target = resources.first { preferred.contains($0.type) } ?? resources.first
+        guard let target else { return true }
+        return (target.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
+    }
+
+    /// 识别录屏视频（PhotoKit 无公开录屏 subtype，通过系统默认命名规则识别）
+    static func isScreenRecording(asset: PHAsset, filename: String) -> Bool {
+        guard asset.mediaType == .video else { return false }
+        let lower = filename.lowercased()
+        return lower.hasPrefix("rpreplay")
+            || lower.contains("screenrecording")
+            || lower.contains("screen_recording")
+            || lower.contains("录屏")
+    }
+
+    /// 识别 4K 及以上分辨率视频
+    static func is4KVideo(asset: PHAsset) -> Bool {
+        guard asset.mediaType == .video else { return false }
+        let maxSide = max(asset.pixelWidth, asset.pixelHeight)
+        let minSide = min(asset.pixelWidth, asset.pixelHeight)
+        return maxSide >= 3840 || minSide >= 2160
+    }
+
     static func lookupAsset(id: String) -> PHAsset? {
         PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
@@ -213,6 +243,7 @@ enum MediaLibrary {
                 options: options
             ) { error in
                 if let error {
+                    try? FileManager.default.removeItem(at: url)
                     cont.resume(throwing: error)
                 } else {
                     cont.resume(returning: url)
@@ -250,22 +281,61 @@ enum MediaLibrary {
 
     // MARK: 保存与删除
 
-    static func saveFile(kind: MediaKind, fileURL: URL, filename: String, creationDate: Date?) async throws -> String {
+    static func saveFile(
+        kind: MediaKind,
+        fileURL: URL,
+        filename: String,
+        creationDate: Date?,
+        sourceAsset: PHAsset? = nil
+    ) async throws -> String {
         CleanupService.ensureDir()
+        // 预先查出原片所属的用户相簿（避免在 performChanges 事务块内发起 fetch）
+        var userAlbums: [PHAssetCollection] = []
+        if let sourceAsset {
+            let collections = PHAssetCollection.fetchAssetCollectionsContaining(sourceAsset, with: .album, options: nil)
+            collections.enumerateObjects { collection, _, _ in
+                if collection.canPerform(.addContent) {
+                    userAlbums.append(collection)
+                }
+            }
+        }
         var newID: String?
         try await PHPhotoLibrary.shared().performChanges {
             let resOpts = PHAssetResourceCreationOptions()
-            resOpts.originalFilename = filename
+            let saveFilename: String
+            if kind == .video {
+                let outExt = fileURL.pathExtension
+                if !outExt.isEmpty && (filename as NSString).pathExtension.lowercased() != outExt.lowercased() {
+                    let base = (filename as NSString).deletingPathExtension
+                    saveFilename = (base.isEmpty ? "video" : base) + "." + outExt
+                } else {
+                    saveFilename = filename
+                }
+            } else {
+                saveFilename = filename
+            }
+            resOpts.originalFilename = saveFilename
             let request = PHAssetCreationRequest.forAsset()
-            if let creationDate {
-                request.creationDate = creationDate
+            if let date = creationDate ?? sourceAsset?.creationDate {
+                request.creationDate = date
+            }
+            if let location = sourceAsset?.location {
+                request.location = location
+            }
+            if let sourceAsset, sourceAsset.isFavorite {
+                request.isFavorite = true
             }
             if kind == MediaKind.video {
                 request.addResource(with: .video, fileURL: fileURL, options: resOpts)
             } else {
                 request.addResource(with: .photo, fileURL: fileURL, options: resOpts)
             }
-            newID = request.placeholderForCreatedAsset?.localIdentifier
+            if let placeholder = request.placeholderForCreatedAsset {
+                newID = placeholder.localIdentifier
+                for album in userAlbums {
+                    PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
+                }
+            }
         }
         guard let id = newID else { throw CompressionError.saveFailed }
         return id
@@ -293,14 +363,34 @@ enum MediaLibrary {
         return nil
     }
 
-    /// 把"文件"App 里选中的文件拷进临时目录（复制后即解除安全作用域）
+    /// 把"文件"App 里选中的文件拷进临时目录（通过 NSFileCoordinator 兼容 iCloud Drive / 第三方文件提供者）
     static func importFile(from url: URL) throws -> PickedItem {
         guard let kind = mediaKind(of: url) else { throw CompressionError.unsupportedFile }
         CleanupService.ensureDir()
-        let dest = FileManager.duckTemp.appending(path: "imp_" + UUID().uuidString + "_" + url.lastPathComponent)
-        try FileManager.default.copyItem(at: url, to: dest)
+        let rawName = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        let safeName = "imp_" + UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
+        let dest = FileManager.duckTemp.appendingPathComponent(safeName)
+        var coordError: NSError?
+        var copyError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { readableURL in
+            do {
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.copyItem(at: readableURL, to: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                copyError = error
+            }
+        }
+        if let coordError { throw coordError }
+        if let copyError { throw copyError }
         let size = FileManager.default.fileSize(at: dest)
-        return PickedItem(id: dest.path, kind: kind, size: size, filename: url.lastPathComponent, asset: nil, fileURL: dest)
+        guard size > 0 else {
+            try? FileManager.default.removeItem(at: dest)
+            throw CompressionError.noData
+        }
+        return PickedItem(id: dest.path, kind: kind, size: size, filename: rawName, asset: nil, fileURL: dest)
     }
 
     /// 文件缩略图：视频取首帧，图片走 ImageIO
@@ -339,6 +429,8 @@ enum MediaLibrary {
             return Int64(d * 1_000_000)
         }
         let pixels = Double(asset.pixelWidth) * Double(asset.pixelHeight)
-        return Int64(pixels / 4_000_000) * 3_000_000
+        guard pixels > 0 else { return 0 }
+        // 按浮点比例估算，避免小于 400 万像素的照片被截断为 0 字节
+        return max(100_000, Int64((pixels / 12_000_000.0) * 3_000_000.0))
     }
 }

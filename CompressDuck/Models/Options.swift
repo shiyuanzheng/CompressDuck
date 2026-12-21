@@ -179,14 +179,13 @@ extension CompressionOptions {
         return targetVideoBytes != nil || audio == .remove || fps != .original || hevcSub1080
     }
 
-    /// 视频目标码率：体积优先用目标反推；画质优先走自定义管线时按分辨率面积估
+    /// 视频目标码率：体积优先用目标反推（totalBits / duration）；画质优先走自定义管线时按分辨率面积估
     func videoBitrate(durationSeconds: Double?) -> Int64 {
-        if let target = targetVideoBytes {
-            var bits = Double(target) * 8.0 * 0.98
-            if let d = durationSeconds, d > 0 {
-                bits -= 128_000 * d
-            }
-            return Int64(max(200_000, min(bits, 120_000_000)))
+        if let target = targetVideoBytes, let d = durationSeconds, d > 0 {
+            let totalBitsPerSecond = (Double(target) * 8.0 * 0.98) / d
+            let audioBitsPerSecond = audio == .keep ? 128_000.0 : 0.0
+            let videoBps = totalBitsPerSecond - audioBitsPerSecond
+            return Int64(max(200_000, min(videoBps, 120_000_000)))
         }
         let effH = Double(VideoCompressor.effectiveMaxHeight(tier: tier, cap: cap))
         let capped = effH.isFinite ? min(effH, 2160) : 2160
@@ -274,4 +273,5 @@ enum SettingsKeys {
     static let defaultFps = "settings.defaultFps"
     static let autoSave = "settings.autoSave"
     static let autoResume = "settings.autoResume"
+    static let skipLivePhoto = "settings.skipLivePhoto"
 }

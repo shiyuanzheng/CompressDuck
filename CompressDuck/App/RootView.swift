@@ -12,7 +12,7 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             HomeView(onShowAllHistory: { tab = .history })
-                .tabItem { Label("首页", systemImage: "house.fill") }
+                .tabItem { Label("首页", systemImage: "house") }
                 .tag(AppTab.home)
 
             HistoryView()
@@ -20,10 +20,9 @@ struct RootView: View {
                 .tag(AppTab.history)
 
             SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
-        .fontDesign(.rounded)
         .tint(Duck.accent)
     }
 }
