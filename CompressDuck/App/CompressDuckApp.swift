@@ -15,12 +15,11 @@ struct CompressDuckApp: App {
         } catch {
             fatalError("初始化本地存储失败: \(error)")
         }
-        CleanupService.cleanLeftovers()
         AlbumChangeWatcher.start()
         registerBackgroundCompress()
-        // 冷启动后台预热相册快照（首次为空时建立，之后毫秒级增量）
+        // 冷启动后台预热共享 fetchResult 与内存缓存（替代此前无人读取的全量快照写盘）
         Task.detached(priority: .utility) {
-            MediaLibrary.refreshAssetSnapshot()
+            MediaLibrary.prewarmLibraryCache()
         }
     }
 
@@ -36,6 +35,14 @@ struct CompressDuckApp: App {
                 .task {
                     QueueManager.sharedMain = queue
                     queue.modelContext = container.mainContext
+                    let records = (try? container.mainContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
+                    let protectedPaths = Set(
+                        records
+                            .filter { $0.status == .pending || $0.status == .running || $0.status == .failed }
+                            .compactMap(\.sourceFilePath)
+                            .filter { !$0.isEmpty }
+                    )
+                    CleanupService.cleanLeftovers(excludingPaths: protectedPaths)
                     queue.resumePendingIfEnabled()
                     ReviewPrompt.maybeRequest(context: container.mainContext)
                 }

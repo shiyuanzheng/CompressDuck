@@ -81,6 +81,7 @@ struct CompressionSetupView: View {
     @State private var targetBytes: Int64 = 25 * 1024 * 1024
     @State private var photoQualityOverride: Double?
     @State private var advancedExpanded = false
+    @State private var saveAsDefault = false
     @State private var isStarting = false
 
     private var hasVideos: Bool {
@@ -110,7 +111,7 @@ struct CompressionSetupView: View {
     }
     private static func initialCap() -> ResolutionCap {
         let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultCap) ?? ""
-        return ResolutionCap(rawValue: raw) ?? .f1080
+        return ResolutionCap(rawValue: raw) ?? .original
     }
     private static func initialFormat() -> OutputFormat {
         let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultFormat) ?? ""
@@ -191,7 +192,7 @@ struct CompressionSetupView: View {
                 .padding(.vertical, 2)
             VStack(alignment: .leading, spacing: 4) {
                 if hasUnknownSizes {
-                    Text("已选 \(items.count) 项 · 大小统计中…")
+                    Text("已选 \(items.count) 项 · 大小统计中")
                         .font(.headline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Duck.ink)
                 } else {
@@ -319,6 +320,10 @@ struct CompressionSetupView: View {
                     duckHairline()
                     qualitySlider
                 }
+                duckHairline()
+                Toggle("同时设为默认设置", isOn: $saveAsDefault)
+                    .font(.subheadline)
+                    .tint(Duck.primary)
             }
             .padding(.top, 12)
         } label: {
@@ -363,7 +368,7 @@ struct CompressionSetupView: View {
                             } label: {
                                 Text(opt.label)
                                     .font(.caption.weight(.semibold).monospacedDigit())
-                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity)
                                     .padding(.vertical, 8)
                                     .background(
                                         Capsule().fill(
@@ -377,7 +382,7 @@ struct CompressionSetupView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    Text("视频将尽量压到目标体积；照片仍按当前档位压缩")
+                    Text("单个视频将尽量压到目标上限；照片仍按当前档位压缩")
                         .font(.caption)
                         .foregroundStyle(Duck.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -479,7 +484,9 @@ struct CompressionSetupView: View {
         Button {
             guard !isStarting else { return }
             isStarting = true
-            persistDefaults()
+            if saveAsDefault {
+                persistDefaults()
+            }
             onStart(items, effectiveOptions)
         } label: {
             HStack(spacing: 8) {
@@ -487,7 +494,7 @@ struct CompressionSetupView: View {
                     ProgressView()
                         .tint(.white)
                 }
-                Text(isStarting ? "正在添加任务…" : "开始压缩（\(items.count) 项）")
+                Text(isStarting ? "正在添加任务" : "开始压缩（\(items.count) 项）")
                     .monospacedDigit()
                     .lineLimit(1)
             }

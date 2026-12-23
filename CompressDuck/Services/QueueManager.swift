@@ -62,6 +62,19 @@ final class QueueManager {
     var modelContext: ModelContext?
     private var activeCancelFlag: CancelFlag?
 
+    private struct PendingPhotoSave {
+        let jobID: UUID
+        let data: Data
+        let outputExtension: String
+        let filename: String
+        let creationDate: Date?
+        let sourceAsset: PHAsset?
+        let sourceFilePathToDelete: String?
+    }
+
+    private var pendingPhotoSaves: [PendingPhotoSave] = []
+    private static let photoSaveBatchSize = 12
+
     /// 本轮会话中，用户已明确选择"保留原片"，不再重复弹删除提示
     var deletePromptDismissed = false
 
@@ -230,30 +243,55 @@ final class QueueManager {
             endBackgroundKeepAlive()
             notifyCompletionIfUseful()
         }
-        await withTaskGroup(of: Void.self) { group in
-            var active = 0
+        await withTaskGroup(of: MediaKind?.self) { group in
+            var activeVideos = 0
+            var activePhotos = 0
             while true {
-                if let idx = jobs.firstIndex(where: { j in j.phase == .waiting }) {
-                    let isVideo = jobs[idx].record.kind == .video
-                    let canStart = isVideo ? (active == 0) : (active < QueueManager.currentPhotoConcurrency)
-                    if canStart {
-                        jobs[idx].phase = .preparing
-                        active += 1
-                        let captured = idx
-                        group.addTask { [weak self] in
-                            await self?.runJob(index: captured)
-                        }
-                        continue
+                // 1. 优先调度一个视频（走硬件编解码引擎）
+                if activeVideos == 0,
+                   let vIdx = jobs.firstIndex(where: { $0.phase == .waiting && $0.record.kind == .video }) {
+                    jobs[vIdx].phase = .preparing
+                    activeVideos += 1
+                    let captured = vIdx
+                    group.addTask { [weak self] in
+                        await self?.runJob(index: captured)
+                        return .video
                     }
+                    continue
                 }
-                if active > 0 {
-                    _ = await group.next()
-                    active -= 1
+                // 2. 异构并行：去除队头阻塞，视频硬件编码期间允许适量照片并行（过热/内存压力时自动退让）
+                let thermal = ProcessInfo.processInfo.thermalState
+                let basePhotoLimit = QueueManager.currentPhotoConcurrency
+                let maxPhotosWithVideo = (QueueManager.memoryPressure || thermal == .serious || thermal == .critical) ? 0 : min(2, basePhotoLimit)
+                let photoLimit = activeVideos > 0 ? maxPhotosWithVideo : basePhotoLimit
+                if activePhotos < photoLimit,
+                   let pIdx = jobs.firstIndex(where: { $0.phase == .waiting && $0.record.kind == .photo }) {
+                    jobs[pIdx].phase = .preparing
+                    activePhotos += 1
+                    let captured = pIdx
+                    group.addTask { [weak self] in
+                        await self?.runJob(index: captured)
+                        return .photo
+                    }
+                    continue
+                }
+                if pendingPhotoSaves.count >= Self.photoSaveBatchSize {
+                    await flushPendingPhotoSaves()
+                }
+                if activeVideos + activePhotos > 0 {
+                    if let finishedKind = await group.next() {
+                        if finishedKind == .video {
+                            activeVideos = max(0, activeVideos - 1)
+                        } else if finishedKind == .photo {
+                            activePhotos = max(0, activePhotos - 1)
+                        }
+                    }
                 } else {
                     break
                 }
             }
         }
+        await flushPendingPhotoSaves()
         isRunning = false
     }
 
@@ -323,66 +361,26 @@ final class QueueManager {
 
             if record.kind == MediaKind.video {
                 jobs[index].phase = .downloading
-                let inputURL = try await MediaLibrary.copyVideoToFile(asset: asset)
-                defer { try? FileManager.default.removeItem(at: inputURL) }
-                // 比较基准用实际拷贝出来的文件大小（相册资源大小与本地文件可能不一致，
+                let resolved = try await MediaLibrary.resolveVideo(asset: asset)
+                defer {
+                    if resolved.needsCleanup {
+                        try? FileManager.default.removeItem(at: resolved.url)
+                    }
+                }
+                let inputURL = resolved.url
+                // 比较基准用实际输入文件大小（相册资源大小与本地文件可能不一致，
                 // 用错基准会把"压小了"误判成"没压小"）
                 let actualInput = FileManager.default.fileSize(at: inputURL)
                 record.inputBytes = actualInput > 0 ? actualInput : (MediaLibrary.fileSize(of: asset) ?? 0)
                 jobs[index].phase = .compressing
-                let out = try await VideoCompressor.compress(
+                let skipped = try await compressVideoAndHandleResult(
+                    index: index,
                     inputURL: inputURL,
                     options: options,
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
-                // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
-                let floor = Int64(Double(record.inputBytes) * 0.99)
-                if record.inputBytes > 0 && out.bytes >= floor {
-                    record.statusRaw = JobStatus.skipped.rawValue
-                    record.finishedAt = Date()
-                    jobs[index].phase = .skipped
-                    try? FileManager.default.removeItem(at: out.url)
-                    saveContext()
-                    return
-                }
-                // 两遍目标体积：目标模式下首遍偏差 >15% 时二次编码逼近
-                var finalOut = out
-                if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
-                    let deviation = abs(Double(out.bytes - target)) / Double(target)
-                    if deviation > 0.15 {
-                        let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
-                        let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
-                        let maxDim = effH == Int.max ? nil : effH
-                        let adjustedBitrate = Int64(
-                            Double(options.videoBitrate(durationSeconds: dur))
-                                * Double(target) / Double(out.bytes)
-                        )
-                        let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
-                        DuckLog.compress.info("两遍编码: 首遍 \(out.bytes) 目标 \(target) 修正码率 \(clamped)")
-                        let second = try await VideoCompressor.exportCustom(
-                            inputURL: inputURL,
-                            codec: options.format == .hevc ? .hevc : .h264,
-                            maxDim: maxDim,
-                            targetVideoBitrate: clamped,
-                            includeAudio: options.audio == .keep,
-                            fpsCap: options.fps.value,
-                            shouldCancel: shouldCancel,
-                            onProgress: onProgress
-                        )
-                        let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
-                        if secondDeviation < deviation {
-                            try? FileManager.default.removeItem(at: finalOut.url)
-                            finalOut = second
-                        } else {
-                            try? FileManager.default.removeItem(at: second.url)
-                        }
-                    }
-                }
-                record.outputBytes = finalOut.bytes
-                jobs[index].outputURL = finalOut.url
-                jobs[index].outputBytes = finalOut.bytes
-                await autoSaveIfEnabled(index: index)
+                if skipped { return }
             } else {
                 let defaults = UserDefaults.standard
                 let skipLive = defaults.object(forKey: SettingsKeys.skipLivePhoto) == nil
@@ -401,9 +399,12 @@ final class QueueManager {
                 record.inputBytes = Int64(data.count)
                 jobs[index].phase = .compressing
                 jobs[index].progress = 0.5
+                let computeScore = !QueueManager.memoryPressure
+                    && jobs.filter({ $0.record.kind == .photo }).count <= 10
+                    && data.count <= 25_000_000
                 let (outData, qScore) = try await Task.detached(priority: .userInitiated) {
                     let compressed = try PhotoCompressor.compress(data: data, options: options)
-                    let score = QualityScore.score(original: data, compressed: compressed)
+                    let score = computeScore ? QualityScore.score(original: data, compressed: compressed) : nil
                     return (compressed, score)
                 }.value
                 // 判定：省 1% 以上即保留。原阈值 90%（省 10%）过苛刻——
@@ -417,15 +418,21 @@ final class QueueManager {
                     saveContext()
                     return
                 }
-                let ext = PhotoCompressor.isGif(data: outData) ? "gif" : (options.format == OutputFormat.hevc ? "heic" : "jpg")
-                let name = "out_" + UUID().uuidString + "." + ext
-                let outURL = FileManager.duckTemp.appending(path: name)
-                try outData.write(to: outURL, options: .atomic)
+                let ext = PhotoCompressor.outputExtension(
+                    for: outData,
+                    fallback: options.format == OutputFormat.hevc ? "heic" : "jpg"
+                )
                 record.outputBytes = Int64(outData.count)
                 record.qualityScore = qScore
-                jobs[index].outputURL = outURL
                 jobs[index].outputBytes = record.outputBytes
-                await autoSaveIfEnabled(index: index)
+                try await handlePhotoOutput(
+                    index: index,
+                    outData: outData,
+                    outputExtension: ext,
+                    creationDate: asset.creationDate,
+                    sourceAsset: asset,
+                    sourceFilePathToDelete: nil
+                )
             }
 
             record.finishedAt = record.finishedAt ?? Date()
@@ -635,9 +642,11 @@ final class QueueManager {
 
     static let photoConcurrency = 4
 
-    /// 内存压力自适应：收到警告时照片并发降到 2（方向一稳定性）
+    /// 内存压力 + 设备热状态自适应并发
     static var currentPhotoConcurrency: Int {
-        if memoryPressure { return 2 }
+        let thermal = ProcessInfo.processInfo.thermalState
+        if memoryPressure || thermal == .critical { return 1 }
+        if thermal == .serious { return 2 }
         return photoConcurrency
     }
 
@@ -723,6 +732,186 @@ final class QueueManager {
         // QueueManager 生命周期与 App 一致，观察者随进程销毁；不跨隔离域取属性
     }
 
+    /// 共享视频压缩与两遍目标体积逼近逻辑（相册与文件来源统一走这里）
+    private func compressVideoAndHandleResult(
+        index: Int,
+        inputURL: URL,
+        options: CompressionOptions,
+        shouldCancel: @escaping @Sendable () -> Bool,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> Bool {
+        let record = jobs[index].record
+        let out = try await VideoCompressor.compress(
+            inputURL: inputURL,
+            options: options,
+            shouldCancel: shouldCancel,
+            onProgress: onProgress
+        )
+        // 同照片：省 1% 以上即保留
+        let floor = Int64(Double(record.inputBytes) * 0.99)
+        if record.inputBytes > 0 && out.bytes >= floor {
+            record.statusRaw = JobStatus.skipped.rawValue
+            record.finishedAt = Date()
+            jobs[index].phase = .skipped
+            try? FileManager.default.removeItem(at: out.url)
+            saveContext()
+            return true
+        }
+        // 两遍目标体积：目标模式下首遍偏差 >15% 时按实际首遍码率修正二次编码逼近
+        var finalOut = out
+        if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
+            let deviation = abs(Double(out.bytes - target)) / Double(target)
+            if deviation > 0.15 {
+                let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
+                let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
+                let maxDim = effH == Int.max ? nil : effH
+                let baseBitrate = out.usedBitrate ?? options.videoBitrate(durationSeconds: dur)
+                let adjustedBitrate = Int64(Double(baseBitrate) * Double(target) / Double(out.bytes))
+                let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
+                DuckLog.compress.info("两遍编码: 首遍 \(out.bytes) 目标 \(target) 修正码率 \(clamped)")
+                let second = try await VideoCompressor.exportCustom(
+                    inputURL: inputURL,
+                    codec: options.format == .hevc ? .hevc : .h264,
+                    maxDim: maxDim,
+                    targetVideoBitrate: clamped,
+                    includeAudio: options.audio == .keep,
+                    fpsCap: options.fps.value,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
+                if secondDeviation < deviation {
+                    try? FileManager.default.removeItem(at: finalOut.url)
+                    finalOut = second
+                } else {
+                    try? FileManager.default.removeItem(at: second.url)
+                }
+            }
+        }
+        record.outputBytes = finalOut.bytes
+        jobs[index].outputURL = finalOut.url
+        jobs[index].outputBytes = finalOut.bytes
+        await autoSaveIfEnabled(index: index)
+        return false
+    }
+
+    /// 照片输出处理：开启自动保存时进入内存批量缓冲，免临时文件落盘并合并 XPC 事务
+    private func handlePhotoOutput(
+        index: Int,
+        outData: Data,
+        outputExtension: String,
+        creationDate: Date?,
+        sourceAsset: PHAsset?,
+        sourceFilePathToDelete: String?
+    ) async throws {
+        guard index < jobs.count else { return }
+        let defaults = UserDefaults.standard
+        let auto = defaults.object(forKey: SettingsKeys.autoSave) == nil
+            ? true
+            : defaults.bool(forKey: SettingsKeys.autoSave)
+        if !auto {
+            CleanupService.ensureDir()
+            let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + "." + outputExtension)
+            try outData.write(to: outURL, options: .atomic)
+            jobs[index].outputURL = outURL
+            jobs[index].phase = .done
+            jobs[index].record.statusRaw = JobStatus.done.rawValue
+            return
+        }
+        jobs[index].phase = .saving
+        pendingPhotoSaves.append(
+            PendingPhotoSave(
+                jobID: jobs[index].id,
+                data: outData,
+                outputExtension: outputExtension,
+                filename: jobs[index].record.filename,
+                creationDate: creationDate,
+                sourceAsset: sourceAsset,
+                sourceFilePathToDelete: sourceFilePathToDelete
+            )
+        )
+        if pendingPhotoSaves.count >= Self.photoSaveBatchSize {
+            await flushPendingPhotoSaves()
+        }
+    }
+
+    /// 刷新缓冲中的照片批量入库（整批失败时自动逐张回退，保证坏图不拖垮好图）
+    private func flushPendingPhotoSaves() async {
+        guard !pendingPhotoSaves.isEmpty else { return }
+        let batch = pendingPhotoSaves
+        pendingPhotoSaves.removeAll(keepingCapacity: true)
+
+        let saveItems = batch.map { item in
+            MediaLibrary.PhotoSaveItem(
+                data: item.data,
+                outputExtension: item.outputExtension,
+                filename: item.filename,
+                creationDate: item.creationDate,
+                sourceAsset: item.sourceAsset
+            )
+        }
+
+        var markBatch: [(id: String, savedPercent: Double)] = []
+        do {
+            let newIDs = try await MediaLibrary.savePhotoBatch(saveItems)
+            for (item, newID) in zip(batch, newIDs) {
+                if let mark = finishSavedPhoto(item: item, newID: newID) {
+                    markBatch.append(mark)
+                }
+            }
+        } catch {
+            // 整批事务失败时逐张回退
+            for (item, saveItem) in zip(batch, saveItems) {
+                do {
+                    let newID = try await MediaLibrary.savePhotoData(saveItem)
+                    if let mark = finishSavedPhoto(item: item, newID: newID) {
+                        markBatch.append(mark)
+                    }
+                } catch {
+                    markPhotoSaveFailed(item: item, error: error)
+                }
+            }
+        }
+        if !markBatch.isEmpty {
+            SizeScanCache.markCompressedBatch(markBatch)
+        }
+        saveContext()
+    }
+
+    private func finishSavedPhoto(item: PendingPhotoSave, newID: String) -> (id: String, savedPercent: Double)? {
+        guard let idx = jobs.firstIndex(where: { $0.id == item.jobID }) else { return nil }
+        let record = jobs[idx].record
+        record.outputAssetLocalID = newID
+        record.statusRaw = JobStatus.done.rawValue
+        record.finishedAt = record.finishedAt ?? Date()
+        jobs[idx].savedLocalID = newID
+        jobs[idx].outputURL = nil
+        jobs[idx].phase = .done
+        if let sp = item.sourceFilePathToDelete {
+            try? FileManager.default.removeItem(atPath: sp)
+        }
+        if !record.assetLocalID.isEmpty, record.inputBytes > 0 {
+            let saved = Double(record.inputBytes - record.outputBytes) / Double(record.inputBytes)
+            if saved > 0 {
+                return (id: record.assetLocalID, savedPercent: saved)
+            }
+        }
+        return nil
+    }
+
+    private func markPhotoSaveFailed(item: PendingPhotoSave, error: Error) {
+        guard let idx = jobs.firstIndex(where: { $0.id == item.jobID }) else { return }
+        // 保存失败时落盘临时文件，方便用户在任务页重试保存或分享
+        CleanupService.ensureDir()
+        let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + "." + item.outputExtension)
+        if (try? item.data.write(to: outURL, options: .atomic)) != nil {
+            jobs[idx].outputURL = outURL
+        }
+        jobs[idx].record.errorText = "保存失败: " + error.localizedDescription
+        jobs[idx].record.statusRaw = JobStatus.failed.rawValue
+        jobs[idx].phase = .failed
+    }
+
     // MARK: 文件来源任务（"文件"App 导入）
 
     private func runFileJob(index: Int) async {
@@ -760,60 +949,17 @@ final class QueueManager {
                     throw CompressionError.noData
                 }
                 record.inputBytes = actualInput
-                let out = try await VideoCompressor.compress(
+                let skipped = try await compressVideoAndHandleResult(
+                    index: index,
                     inputURL: inputURL,
                     options: options,
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
-                // 同照片：省 1% 以上即保留（原 98% 阈值会把压出 99% 大小的成果也丢掉）
-                let floor = Int64(Double(record.inputBytes) * 0.99)
-                if record.inputBytes > 0 && out.bytes >= floor {
-                    record.statusRaw = JobStatus.skipped.rawValue
-                    record.finishedAt = Date()
-                    jobs[index].phase = .skipped
-                    try? FileManager.default.removeItem(at: out.url)
+                if skipped {
                     try? FileManager.default.removeItem(at: inputURL)
-                    saveContext()
                     return
                 }
-                // 两遍目标体积：目标模式下首遍偏差 >15% 时二次编码逼近
-                var finalOut = out
-                if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
-                    let deviation = abs(Double(out.bytes - target)) / Double(target)
-                    if deviation > 0.15 {
-                        let dur = (try? await AVAsset(url: inputURL).load(.duration))?.seconds
-                        let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
-                        let maxDim = effH == Int.max ? nil : effH
-                        let adjustedBitrate = Int64(
-                            Double(options.videoBitrate(durationSeconds: dur))
-                                * Double(target) / Double(out.bytes)
-                        )
-                        let clamped = max(200_000, min(adjustedBitrate, 120_000_000))
-                        DuckLog.compress.info("两遍编码(文件): 首遍 \(out.bytes) 目标 \(target) 修正码率 \(clamped)")
-                        let second = try await VideoCompressor.exportCustom(
-                            inputURL: inputURL,
-                            codec: options.format == .hevc ? .hevc : .h264,
-                            maxDim: maxDim,
-                            targetVideoBitrate: clamped,
-                            includeAudio: options.audio == .keep,
-                            fpsCap: options.fps.value,
-                            shouldCancel: shouldCancel,
-                            onProgress: onProgress
-                        )
-                        let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
-                        if secondDeviation < deviation {
-                            try? FileManager.default.removeItem(at: finalOut.url)
-                            finalOut = second
-                        } else {
-                            try? FileManager.default.removeItem(at: second.url)
-                        }
-                    }
-                }
-                record.outputBytes = finalOut.bytes
-                jobs[index].outputURL = finalOut.url
-                jobs[index].outputBytes = finalOut.bytes
-                await autoSaveIfEnabled(index: index)
             } else {
                 jobs[index].phase = .compressing
                 jobs[index].progress = 0.5
@@ -835,13 +981,22 @@ final class QueueManager {
                     saveContext()
                     return
                 }
-                let ext = PhotoCompressor.isGif(data: outData) ? "gif" : (options.format == OutputFormat.hevc ? "heic" : "jpg")
-                let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + "." + ext)
-                try outData.write(to: outURL, options: .atomic)
+                let ext = PhotoCompressor.outputExtension(
+                    for: outData,
+                    fallback: options.format == OutputFormat.hevc ? "heic" : "jpg"
+                )
+                let attrs = try? FileManager.default.attributesOfItem(atPath: sourcePath)
+                let modDate = attrs?[.modificationDate] as? Date
                 record.outputBytes = Int64(outData.count)
-                jobs[index].outputURL = outURL
                 jobs[index].outputBytes = record.outputBytes
-                await autoSaveIfEnabled(index: index)
+                try await handlePhotoOutput(
+                    index: index,
+                    outData: outData,
+                    outputExtension: ext,
+                    creationDate: modDate,
+                    sourceAsset: nil,
+                    sourceFilePathToDelete: sourcePath
+                )
             }
 
             record.finishedAt = record.finishedAt ?? Date()

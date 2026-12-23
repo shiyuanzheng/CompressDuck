@@ -133,3 +133,39 @@ struct AssetThumbView: View {
         }
     }
 }
+
+/// 统一「已移入最近删除」说明卡（QueueView 与 HistoryView 共用，保证图标、间距与文案完全一致）
+struct RecentlyDeletedHintCard: View {
+    let count: Int
+    let bytes: Int64
+    var showBackground: Bool = true
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(Duck.accent)
+                .font(.subheadline)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("已移入相册「最近删除」")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Duck.ink)
+                Text("\(count) 个原片已移入「最近删除」，预计可腾出 \(Fmt.bytes(bytes))。前往系统「照片 → 最近删除」清空后才会立即释放本机空间。")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Duck.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(showBackground ? 16 : 0)
+        .background {
+            if showBackground {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Duck.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Duck.hairline, lineWidth: 0.5)
+                    )
+            }
+        }
+    }
+}

@@ -42,7 +42,10 @@ struct QueueView: View {
                             .padding(.vertical, 8)
                     }
                     if queue.deletedOriginalsCount > 0 {
-                        recentlyDeletedHintCard
+                        RecentlyDeletedHintCard(
+                            count: queue.deletedOriginalsCount,
+                            bytes: queue.deletedOriginalsBytes
+                        )
                     }
                     if queue.allFinished && !queue.deletePromptDismissed {
                         if !queue.replaceableJobs.isEmpty {
@@ -114,13 +117,10 @@ struct QueueView: View {
                         .font(.subheadline)
                         .foregroundStyle(Duck.muted)
                 } else {
-                    Text(failed > 0 ? "嘎！大部分搞定" : "嘎！搞定")
+                    Text(failed > 0 ? "大部分搞定" : "已搞定")
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(Duck.ink)
-                    Rectangle()
-                        .fill(Duck.duckYellow)
-                        .frame(width: 44, height: 4)
-                        .clipShape(Capsule())
+                    DuckBaseline()
                     Text("原片 \(Fmt.bytes(totalIn)) → 压缩后 \(Fmt.bytes(totalOut))，腾出 \(Fmt.bytes(max(0, totalIn - totalOut)))")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(Duck.muted)
@@ -178,26 +178,6 @@ struct QueueView: View {
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
         }
-        .padding(16)
-        .duckCard()
-    }
-
-    private var recentlyDeletedHintCard: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "info.circle")
-                .foregroundStyle(Duck.accent)
-                .font(.subheadline)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("已移入相册「最近删除」")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Duck.ink)
-                Text("\(queue.deletedOriginalsCount) 个原片已移入「最近删除」，预计可腾出 \(Fmt.bytes(queue.deletedOriginalsBytes))。前往系统「照片 → 最近删除」清空后才会立即释放本机空间（否则会保留 30 天）。")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Duck.muted)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .duckCard()
     }
@@ -310,6 +290,7 @@ struct QueueView: View {
                 actions
             }
             .padding(12)
+            .duckCard(cornerRadius: 16)
             .sheet(isPresented: $showCompare) {
                 QualityCompareView(
                     originalAsset: job.asset,
@@ -336,20 +317,20 @@ extension JobRow {
         Group {
             switch job.phase {
             case .waiting:
-                Text("排队中…")
+                Text("排队中")
             case .preparing:
-                Text("准备中…")
+                Text("准备中")
             case .downloading:
-                Text("获取原片中…（存于 iCloud 的素材需要下载，会慢一些）")
+                Text("获取原片中（iCloud 素材需要下载，会慢一些）")
             case .compressing:
                 Text("压缩中 \(Int(job.progress * 100))% · \(Fmt.bytes(job.record.inputBytes))")
             case .saving:
-                Text("保存到相册中…")
+                Text("保存到相册中")
             case .done:
-                Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
                 if let q = job.record.qualityScore {
-                    Text("画质 \(q) 分")
-                        .foregroundStyle(q >= 90 ? Duck.green : (q >= 75 ? Duck.accent : Duck.orange))
+                    Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio)) · 画质 \(q) 分")
+                } else {
+                    Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
                 }
             case .skipped:
                 Text("已是最优，未改动")
@@ -387,12 +368,20 @@ extension JobRow {
             ProgressView()
                 .frame(minWidth: 44, minHeight: 44)
         case .done:
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 if job.savedLocalID == nil, let url = job.outputURL {
-                    // 未保存行收敛为"对比 + ··· 菜单（分享/保存）"，不再三按钮并排
-                    Button("对比") { showCompare = true }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    // 未保存行收敛为"对比 + ··· 菜单（分享/保存）"，不再挤占文件名
+                    Button {
+                        showCompare = true
+                    } label: {
+                        Text("对比")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Duck.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Duck.surfaceRaised))
+                    }
+                    .buttonStyle(.plain)
                     Menu {
                         ShareLink(item: url) {
                             Label("分享", systemImage: "square.and.arrow.up")
@@ -413,17 +402,31 @@ extension JobRow {
                     if job.record.replacedOriginal {
                         TagBadge("已替换", Duck.orange)
                     } else {
-                        // 已入库行：对比恢复可用（从相册取压缩件），删原片前可先验货
-                        Button("对比") { showCompare = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .lineLimit(1)
-                            .fixedSize()
-                        Button("替换原片…") { confirmReplace = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .lineLimit(1)
-                            .fixedSize()
+                        // 已入库行同样收敛为"对比 + ···（替换原片）"，窄屏不再截断文件名
+                        Button {
+                            showCompare = true
+                        } label: {
+                            Text("对比")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Duck.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Duck.surfaceRaised))
+                        }
+                        .buttonStyle(.plain)
+                        Menu {
+                            Button(role: .destructive) {
+                                confirmReplace = true
+                            } label: {
+                                Label("替换原片", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .tint(Duck.accent)
+                        .accessibilityLabel("更多操作（替换原片）")
                     }
                 }
             }
@@ -522,28 +525,44 @@ struct QualityCompareView: View {
 
     private func load() {
         if let asset = originalAsset {
-            MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 900, height: 900)) { img in
-                Task { @MainActor in
-                    originalImage = img
+            MediaLibrary.previewImage(asset: asset, maxPixelSize: 1200) { img in
+                if Thread.isMainThread {
+                    if let img { originalImage = img }
+                } else {
+                    DispatchQueue.main.async {
+                        if let img { originalImage = img }
+                    }
                 }
             }
         } else if let originalFileURL {
-            MediaLibrary.fileThumbnail(url: originalFileURL, pixelSize: CGSize(width: 900, height: 900)) { img in
-                Task { @MainActor in
-                    originalImage = img
+            MediaLibrary.fileThumbnail(url: originalFileURL, pixelSize: CGSize(width: 1200, height: 1200)) { img in
+                if Thread.isMainThread {
+                    if let img { originalImage = img }
+                } else {
+                    DispatchQueue.main.async {
+                        if let img { originalImage = img }
+                    }
                 }
             }
         }
         if let savedID = savedAssetID, let asset = MediaLibrary.lookupAsset(id: savedID) {
-            MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 900, height: 900)) { img in
-                Task { @MainActor in
-                    compressedImage = img
+            MediaLibrary.previewImage(asset: asset, maxPixelSize: 1200) { img in
+                if Thread.isMainThread {
+                    if let img { compressedImage = img }
+                } else {
+                    DispatchQueue.main.async {
+                        if let img { compressedImage = img }
+                    }
                 }
             }
         } else if let compressedURL {
-            MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 900, height: 900)) { img in
-                Task { @MainActor in
-                    compressedImage = img
+            MediaLibrary.fileThumbnail(url: compressedURL, pixelSize: CGSize(width: 1200, height: 1200)) { img in
+                if Thread.isMainThread {
+                    if let img { compressedImage = img }
+                } else {
+                    DispatchQueue.main.async {
+                        if let img { compressedImage = img }
+                    }
                 }
             }
         }

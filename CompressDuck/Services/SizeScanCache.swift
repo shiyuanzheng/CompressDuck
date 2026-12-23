@@ -17,6 +17,7 @@ enum SizeScanCache {
     struct Entry: Codable {
         var size: Int64
         var name: String
+        var modifiedAt: TimeInterval? = nil
     }
 
     struct Store: Codable {
@@ -24,19 +25,118 @@ enum SizeScanCache {
         var entries: [String: Entry]
     }
 
-    // MARK: 读写
+    // MARK: 读写（带内存缓存，避免每次打开相册重复读取解码数 MB JSON）
+
+    private static let cacheLock = NSLock()
+    private static var cachedStore: Store?
+    private static var pendingSaveWorkItem: DispatchWorkItem?
+    private static let saveQueue = DispatchQueue(label: "duck.sizecache.io", qos: .utility)
 
     static func load() -> Store {
-        guard let data = try? Data(contentsOf: storeURL),
-              let store = try? JSONDecoder().decode(Store.self, from: data) else {
-            return Store(modToken: 0, entries: [:])
+        cacheLock.lock()
+        if let cachedStore {
+            cacheLock.unlock()
+            return cachedStore
         }
-        return store
+        cacheLock.unlock()
+
+        let loaded: Store
+        if let data = try? Data(contentsOf: storeURL),
+           let store = try? JSONDecoder().decode(Store.self, from: data) {
+            loaded = store
+        } else {
+            loaded = Store(modToken: 0, entries: [:])
+        }
+
+        cacheLock.lock()
+        if let existing = cachedStore {
+            cacheLock.unlock()
+            return existing
+        }
+        cachedStore = loaded
+        cacheLock.unlock()
+        return loaded
     }
 
     static func save(_ store: Store) {
-        guard let data = try? JSONEncoder().encode(store) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+        cacheLock.lock()
+        cachedStore = store
+        cacheLock.unlock()
+        writeStoreToDisk(store)
+    }
+
+    /// 增量合并扫描结果并落盘，避免每次覆盖丢数据或重复解码整份 JSON
+    static func mergeAndSave(entries: [String: Entry]) {
+        guard !entries.isEmpty else { return }
+        _ = load()
+        cacheLock.lock()
+        var store = cachedStore ?? Store(modToken: 0, entries: [:])
+        store.entries.merge(entries) { _, new in new }
+        store.modToken = currentToken()
+        cachedStore = store
+        let snapshot = store
+        cacheLock.unlock()
+        writeStoreToDisk(snapshot)
+    }
+
+    /// 精准失效：仅移除已删除/已修改的素材条目，不再因单张变更清空整库缓存
+    static func invalidate(removedIDs: [String], changedIDs: [String]) {
+        guard !removedIDs.isEmpty || !changedIDs.isEmpty else { return }
+        cacheLock.lock()
+        guard var store = cachedStore else {
+            cacheLock.unlock()
+            return
+        }
+        var dirty = false
+        for id in removedIDs {
+            if store.entries.removeValue(forKey: id) != nil {
+                dirty = true
+            }
+        }
+        for id in changedIDs {
+            if store.entries.removeValue(forKey: id) != nil {
+                dirty = true
+            }
+        }
+        if dirty {
+            cachedStore = store
+            let snapshot = store
+            cacheLock.unlock()
+            scheduleDebouncedWrite(snapshot)
+        } else {
+            cacheLock.unlock()
+        }
+    }
+
+    /// 判断缓存条目是否仍有效：旧版无 modifiedAt 字段时，只要 size > 0 就继续复用，避免升级后强制全库重扫
+    static func isFresh(entry: Entry, assetModifiedAt: TimeInterval?) -> Bool {
+        guard let cachedMod = entry.modifiedAt else {
+            return entry.size > 0
+        }
+        guard let assetMod = assetModifiedAt else {
+            return true
+        }
+        return abs(cachedMod - assetMod) < 0.5
+    }
+
+    private static func writeStoreToDisk(_ store: Store) {
+        if let data = try? JSONEncoder().encode(store) {
+            try? data.write(to: storeURL, options: .atomic)
+        }
+    }
+
+    private static func scheduleDebouncedWrite(_ store: Store) {
+        cacheLock.lock()
+        pendingSaveWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            cacheLock.lock()
+            let latest = cachedStore ?? store
+            cacheLock.unlock()
+            writeStoreToDisk(latest)
+        }
+        pendingSaveWorkItem = item
+        cacheLock.unlock()
+        saveQueue.asyncAfter(deadline: .now() + 1.5, execute: item)
     }
 
     // MARK: 当前相册标记
@@ -62,33 +162,44 @@ enum SizeScanCache {
     }
 }
 
-/// 全局相册变更监听：任何增删改都让缓存失效（bump token）
+/// 全局相册变更监听：仅增量同步 PHFetchResult 并精准失效变更/删除条目，不再整库清空缓存
 enum AlbumChangeWatcher {
     private static var registered = false
     /// PHPhotoLibrary.register 不保证强持有观察者，必须保留强引用否则会被立即释放
     private static var observer: PHPhotoLibraryChangeObserverProxy?
+    static let didChangeNotification = Notification.Name("duck.album.didChange")
 
     static func start() {
         guard !registered else { return }
         registered = true
-        let proxy = PHPhotoLibraryChangeObserverProxy(onChange: {
+        let proxy = PHPhotoLibraryChangeObserverProxy { changeInstance in
+            let diff = MediaLibrary.applyPhotoLibraryChange(changeInstance)
             SizeScanCache.bumpToken()
-        })
+            if !diff.removedIDs.isEmpty || !diff.changedIDs.isEmpty {
+                SizeScanCache.invalidate(removedIDs: diff.removedIDs, changedIDs: diff.changedIDs)
+            }
+            if diff.didUpdateFetchResults {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+                }
+            }
+        }
         observer = proxy
         PHPhotoLibrary.shared().register(proxy)
     }
 }
 
 final class PHPhotoLibraryChangeObserverProxy: NSObject, PHPhotoLibraryChangeObserver {
-    private let onChange: () -> Void
+    private let onChange: (PHChange) -> Void
+    private let queue = DispatchQueue(label: "duck.album.change", qos: .utility)
 
-    init(onChange: @escaping () -> Void) {
+    init(onChange: @escaping (PHChange) -> Void) {
         self.onChange = onChange
     }
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
-        DispatchQueue.main.async {
-            self.onChange()
+        queue.async {
+            self.onChange(changeInstance)
         }
     }
 }
@@ -101,29 +212,62 @@ extension SizeScanCache {
         var date: Date
     }
 
-    static func loadMarks() -> [String: CompressMark] {
+    private static var cachedMarks: [String: CompressMark]?
+
+    private static var marksURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let url = dir.appendingPathComponent("duck_compress_marks.json")
-        guard let data = try? Data(contentsOf: url),
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("duck_compress_marks.json")
+    }
+
+    static func loadMarks() -> [String: CompressMark] {
+        marksLock.lock()
+        defer { marksLock.unlock() }
+        if let cachedMarks { return cachedMarks }
+        guard let data = try? Data(contentsOf: marksURL),
               let marks = try? JSONDecoder().decode([String: CompressMark].self, from: data) else {
+            cachedMarks = [:]
             return [:]
         }
+        cachedMarks = marks
         return marks
     }
 
     static func saveMarks(_ marks: [String: CompressMark]) {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let url = dir.appendingPathComponent("duck_compress_marks.json")
+        marksLock.lock()
+        defer { marksLock.unlock() }
+        cachedMarks = marks
         if let data = try? JSONEncoder().encode(marks) {
-            try? data.write(to: url, options: .atomic)
+            try? data.write(to: marksURL, options: .atomic)
         }
     }
 
     static func markCompressed(assetLocalID: String, savedPercent: Double) {
+        markCompressedBatch([(id: assetLocalID, savedPercent: savedPercent)])
+    }
+
+    /// 批量记录压缩标记：复用内存缓存，仅落盘一次（避免大批量每张整份读写 JSON）
+    static func markCompressedBatch(_ items: [(id: String, savedPercent: Double)]) {
+        let valid = items.filter { !$0.id.isEmpty && $0.savedPercent > 0 }
+        guard !valid.isEmpty else { return }
         marksLock.lock()
         defer { marksLock.unlock() }
-        var marks = loadMarks()
-        marks[assetLocalID] = CompressMark(savedPercent: savedPercent, date: Date())
-        saveMarks(marks)
+        var marks: [String: CompressMark]
+        if let existing = cachedMarks {
+            marks = existing
+        } else if let data = try? Data(contentsOf: marksURL),
+                  let decoded = try? JSONDecoder().decode([String: CompressMark].self, from: data) {
+            marks = decoded
+        } else {
+            marks = [:]
+        }
+        let now = Date()
+        for item in valid {
+            marks[item.id] = CompressMark(savedPercent: item.savedPercent, date: now)
+        }
+        cachedMarks = marks
+        if let data = try? JSONEncoder().encode(marks) {
+            try? data.write(to: marksURL, options: .atomic)
+        }
     }
 }

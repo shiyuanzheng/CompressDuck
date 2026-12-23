@@ -42,9 +42,13 @@ struct LibraryPickerView: View {
     @State private var sizes: [String: Int64] = [:]
     @State private var names: [String: String] = [:]
     @State private var selectedOrder: [String] = []
+    @State private var selectedSet: Set<String> = []
+    @State private var selectedIndexMap: [String: Int] = [:]
     @State private var pickedFiles: [PickedItem] = []
     @State private var showSetup = false
     @State private var showFileImporter = false
+    @State private var isImportingFiles = false
+    @State private var importAlertTitle = "导入提示"
     @State private var importError: String?
     @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
     @State private var hideCompressed = false
@@ -53,13 +57,18 @@ struct LibraryPickerView: View {
     @State private var selectLimitReached = false
     @State private var renderCount = 120
     @State private var scanTask: Task<Void, Never>?
+    @State private var listBuildTask: Task<Void, Never>?
+    @State private var fetchLoadTask: Task<Void, Never>?
+    @State private var listGeneration = 0
+    @State private var fetchGeneration = 0
     @State private var shareSelected = false
     @State private var shareLimitReached = false
     /// true = sheet 内容已切换为队列页（原位替换，无 present/dismiss 竞态）
     @State private var showQueuePage = false
 
-    private var selectedSet: Set<String> {
-        Set(selectedOrder)
+    /// 默认顺序且无大小/已压缩筛选时，直接按索引分页切片 PHFetchResult，无需全量枚举数万素材
+    private var isFastPath: Bool {
+        sort == .timeDesc && sizeFilterBytes == 0 && !hideCompressed
     }
 
     /// localIdentifier -> PickedItem（选中时快照）。跨筛选保留选择的关键：
@@ -91,19 +100,58 @@ struct LibraryPickerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .task { await prepare() }
-            .onDisappear { scanTask?.cancel() }
+            .onDisappear {
+                scanTask?.cancel()
+                listBuildTask?.cancel()
+                fetchLoadTask?.cancel()
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 authStatus = MediaLibrary.authStatus
                 refreshIfAuthorized()
             }
+            .onReceive(NotificationCenter.default.publisher(for: AlbumChangeWatcher.didChangeNotification)) { _ in
+                guard authStatus == .authorized || authStatus == .limited else { return }
+                if let latest = MediaLibrary.cachedFetchResultIfReady(filter: filter) {
+                    fetchResult = latest
+                    rebuildDisplayList()
+                }
+            }
+            .onChange(of: sort) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
+            .onChange(of: sizeFilterBytes) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
+            .onChange(of: hideCompressed) { _, _ in
+                renderCount = 120
+                rebuildDisplayList()
+            }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [UTType.movie, UTType.video, UTType.image],
+                allowedContentTypes: [UTType.movie, UTType.video, UTType.image, UTType.folder],
                 allowsMultipleSelection: true
             ) { result in
                 handleImport(result)
             }
-            .alert("导入失败", isPresented: Binding(
+            .overlay {
+                if isImportingFiles {
+                    ZStack {
+                        Color.black.opacity(0.22).ignoresSafeArea()
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在读取所选文件")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Duck.ink)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Duck.surface))
+                    }
+                }
+            }
+            .alert(importAlertTitle, isPresented: Binding(
                 get: { importError != nil },
                 set: { if !$0 { importError = nil } }
             ), actions: {
@@ -147,6 +195,26 @@ struct LibraryPickerView: View {
         Group {
             if authStatus == .authorized || authStatus == .limited {
                 content
+            } else if !pickedFiles.isEmpty {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("已从文件导入 \(pickedFiles.count) 项")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Duck.ink)
+                        Spacer()
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            glassIcon(systemName: "folder.badge.plus", label: "继续导入", highlight: true)
+                        }
+                        .buttonStyle(SquishButtonStyle())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    fileSection
+                    Spacer()
+                }
+                .safeAreaInset(edge: .bottom) { bottomBar }
             } else if authStatus == .notDetermined {
                 permissionView(isDenied: false)
             } else {
@@ -230,7 +298,7 @@ struct LibraryPickerView: View {
                 }
                 .foregroundStyle(Duck.ink)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .frame(minHeight: 44)
                 .background(
                     Capsule()
                         .fill(Duck.surface)
@@ -263,6 +331,8 @@ struct LibraryPickerView: View {
                 if !selectedOrder.isEmpty {
                     Button(role: .destructive) {
                         selectedOrder.removeAll()
+                        selectedSet.removeAll()
+                        selectedIndexMap.removeAll()
                         selectedItemsByID.removeAll()
                     } label: {
                         Label("取消全部选择", systemImage: "xmark.circle")
@@ -285,13 +355,11 @@ struct LibraryPickerView: View {
 
     private var headerTitle: String {
         let count = assetCount
-        let kindName: String
         switch filter {
-        case .video: kindName = "视频"
-        case .photo: kindName = "照片"
-        case nil: kindName = "文件"
+        case .video: return "视频 · \(count)"
+        case .photo: return "照片 · \(count)"
+        case nil: return "全部 · \(count)"
         }
-        return "\(count) 个\(kindName)"
     }
 
     private func glassIcon(systemName: String, label: String, highlight: Bool = false) -> some View {
@@ -314,127 +382,197 @@ struct LibraryPickerView: View {
             sizeFilterBytes = 0
         }
         renderCount = 120
-        // 切换类型：PHFetchResult 直接换数据源（惰性，瞬时）。
-        // 选中项保留在 selectedItemsByID 里，跨筛选不清空（与系统相册多选一致）。
-        reloadFetchResult()
+        // 切换类型：优先复用已缓存 PHFetchResult，未完成扫描时切换为当前类型优先扫描
+        reloadFetchResult(triggerScan: true)
     }
 
-    /// 按 filter 重建 fetchResult（惰性集合，瞬时完成）
-    private func reloadFetchResult() {
-        // app 级共享缓存：sheet 重复打开直接复用（第二次进入秒开的关键）
-        fetchResult = MediaLibrary.sharedFetchResult(filter: filter)
-        rebuildDisplayList()
+    /// 按 filter 重建 fetchResult：已缓存时零等待直接复用；未缓存时后台构建避免阻塞主线程
+    private func reloadFetchResult(triggerScan: Bool = false) {
+        let targetFilter = filter
+        fetchGeneration += 1
+        let gen = fetchGeneration
+        fetchLoadTask?.cancel()
+
+        if let cached = MediaLibrary.cachedFetchResultIfReady(filter: targetFilter) {
+            fetchResult = cached
+            rebuildDisplayList()
+            if triggerScan {
+                scanSizes()
+            }
+            return
+        }
+
+        fetchResult = nil
+        displayAssets = []
+        fetchLoadTask = Task.detached(priority: .userInitiated) {
+            let result = MediaLibrary.sharedFetchResult(filter: targetFilter)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard gen == self.fetchGeneration else { return }
+                self.fetchResult = result
+                self.rebuildDisplayList()
+                if triggerScan {
+                    self.scanSizes()
+                }
+            }
+        }
     }
 
     /// 网格：3 列满贴（间距 1pt，与 VideoDuck 一致）；扫描未完成时已扫到的照样显示
     private var grid: some View {
-        ScrollView {
+        let totalCount = isFastPath ? assetCount : displayAssets.count
+        return ScrollView {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1), GridItem(.flexible(), spacing: 1)], spacing: 1) {
                 ForEach(displayAssets.prefix(renderCount), id: \.localIdentifier) { asset in
                     AssetCell(
                         asset: asset,
                         size: sizes[asset.localIdentifier],
-                        index: selectedIndex(asset),
+                        index: selectedIndexMap[asset.localIdentifier],
                         isSelected: selectedSet.contains(asset.localIdentifier),
                         compressMark: compressMarks[asset.localIdentifier]?.savedPercent
                     ) {
                         toggle(asset)
                     }
                 }
-                if renderCount < displayAssets.count {
+                if renderCount < totalCount {
                     Color.clear
                         .frame(height: 1)
                         .onAppear {
-                            renderCount += 120
+                            loadMore()
                         }
                 }
             }
             .padding(.horizontal, 1)
-            .onChange(of: sort) { _, _ in
-                renderCount = 120
-                rebuildDisplayList()
-            }
-            .onChange(of: sizeFilterBytes) { _, _ in
-                renderCount = 120
-                rebuildDisplayList()
-            }
-            .onChange(of: hideCompressed) { _, _ in
-                renderCount = 120
-                rebuildDisplayList()
-            }
         }
     }
-    /// 通过筛选 + 排序后的素材（缓存版：仅在输入变化时重算，body 不再每帧排序 2.9 万条）
-    /// displayAssets 已由 rebuildDisplayList() 显式维护（@State），body 只读不重算
+
+    /// 通过筛选 + 排序后的素材（fast path 仅切片前 renderCount 项，自定义排序/筛选在后台线程执行）
     @State private var displayAssets: [PHAsset] = []
 
+    private func loadMore() {
+        let previous = renderCount
+        renderCount += 120
+        guard isFastPath, let result = fetchResult else { return }
+        let total = result.count
+        guard previous < total else { return }
+        let end = min(renderCount, total)
+        let slice = result.objects(at: IndexSet(integersIn: previous..<end))
+        displayAssets.append(contentsOf: slice)
+        MediaLibrary.preheatThumbnails(for: Array(slice.prefix(60)), pixelSize: AssetCell.thumbnailPixelSize)
+    }
+
     private func rebuildDisplayList() {
-        var list: [PHAsset] = []
-        fetchResult?.enumerateObjects { asset, _, _ in
-            list.append(asset)
+        listBuildTask?.cancel()
+        listGeneration += 1
+        let gen = listGeneration
+
+        guard let result = fetchResult else {
+            displayAssets = []
+            return
         }
-        if sizeFilterBytes > 0 {
-            list = list.filter { asset in (sizes[asset.localIdentifier] ?? 0) >= sizeFilterBytes }
+
+        if isFastPath {
+            let end = min(renderCount, result.count)
+            guard end > 0 else {
+                displayAssets = []
+                return
+            }
+            let slice = result.objects(at: IndexSet(integersIn: 0..<end))
+            displayAssets = slice
+            MediaLibrary.preheatThumbnails(for: Array(slice.prefix(60)), pixelSize: AssetCell.thumbnailPixelSize)
+            return
         }
-        if hideCompressed {
-            list = list.filter { asset in compressMarks[asset.localIdentifier] == nil }
+
+        let currentFilter = filter
+        let currentSort = sort
+        let currentSizeFilter = sizeFilterBytes
+        let currentHideCompressed = hideCompressed
+        let sizesSnapshot = sizes
+        let marksSnapshot = compressMarks
+
+        listBuildTask = Task.detached(priority: .userInitiated) {
+            let fetched = MediaLibrary.sharedFetchResult(filter: currentFilter)
+            var list: [PHAsset] = []
+            list.reserveCapacity(fetched.count)
+            fetched.enumerateObjects { asset, _, stop in
+                if Task.isCancelled {
+                    stop.pointee = true
+                    return
+                }
+                if currentSizeFilter > 0 && (sizesSnapshot[asset.localIdentifier] ?? 0) < currentSizeFilter {
+                    return
+                }
+                if currentHideCompressed && marksSnapshot[asset.localIdentifier] != nil {
+                    return
+                }
+                list.append(asset)
+            }
+            guard !Task.isCancelled else { return }
+            switch currentSort {
+            case .timeDesc:
+                break
+            case .timeAsc:
+                list.reverse()
+            case .sizeDesc, .sizeAsc:
+                let desc = (currentSort == .sizeDesc)
+                var keyed = list.map { a in (a, sizesSnapshot[a.localIdentifier] ?? (desc ? Int64(-1) : Int64.max)) }
+                keyed.sort { desc ? $0.1 > $1.1 : $0.1 < $1.1 }
+                list = keyed.map { $0.0 }
+            }
+            guard !Task.isCancelled else { return }
+            let finalList = list
+            await MainActor.run {
+                guard gen == self.listGeneration else { return }
+                self.displayAssets = finalList
+            }
         }
-        switch sort {
-        case .timeDesc:
-            // fetchResult 已按 creationDate 降序——直接采用，零排序（29k 项比较器排序会拖死主线程）
-            break
-        case .timeAsc:
-            list.reverse()
-        case .sizeDesc, .sizeAsc:
-            // 排序键预计算成元组：比较器里不碰 PHAsset 惰性属性（每次访问都走 PhotoKit）
-            let desc = (sort == .sizeDesc)
-            var keyed = list.map { a in (a, sizes[a.localIdentifier] ?? (desc ? Int64(-1) : Int64.max)) }
-            keyed.sort { desc ? $0.1 > $1.1 : $0.1 < $1.1 }
-            list = keyed.map { $0.0 }
-        }
-        displayAssets = list
     }
 
     private var fileSection: some View {
-        VStack(spacing: 8) {
-            ForEach(pickedFiles) { f in
-                HStack(spacing: 12) {
-                    Image(systemName: f.kind == .video ? "video" : "photo")
-                        .foregroundStyle(Duck.accent)
-                        .frame(width: 24)
-                    Text(f.filename)
-                        .font(.subheadline)
-                        .foregroundStyle(Duck.ink)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(Fmt.bytes(f.size))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Duck.muted)
-                    Button {
-                        removeFile(id: f.id)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.body)
+        ScrollView {
+            VStack(spacing: 4) {
+                ForEach(pickedFiles) { f in
+                    HStack(spacing: 12) {
+                        Image(systemName: f.kind == .video ? "video" : "photo")
+                            .foregroundStyle(Duck.accent)
+                            .frame(width: 24)
+                        Text(f.filename)
+                            .font(.subheadline)
+                            .foregroundStyle(Duck.ink)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(Fmt.bytes(f.size))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(Duck.muted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                        Button {
+                            removeFile(id: f.id)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.body)
+                                .foregroundStyle(Duck.muted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("移除 \(f.filename)")
                     }
-                    .accessibilityLabel("移除 \(f.filename)")
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(maxHeight: pickedFiles.count > 3 ? 168 : nil)
+        .fixedSize(horizontal: false, vertical: pickedFiles.count <= 3)
         .duckCard()
         .padding(.horizontal, 16)
         .padding(.top, 8)
+        .padding(.bottom, 8)
     }
 
     /// 加载态：fetchResult 尚未就绪（首帧到 prepare 完成之间），全出血铺满
     private var loadingView: some View {
         VStack(spacing: 12) {
             ProgressView()
-            Text("正在整理相册…")
+            Text("正在整理相册")
                 .font(.subheadline)
                 .foregroundStyle(Duck.muted)
         }
@@ -485,6 +623,18 @@ struct LibraryPickerView: View {
                 .buttonStyle(SquishButtonStyle())
                 .padding(.top, 8)
             }
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("从文件或文件夹导入", systemImage: "folder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Duck.ink)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Duck.surfaceRaised))
+            }
+            .buttonStyle(SquishButtonStyle())
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Duck.paper.ignoresSafeArea())
@@ -576,77 +726,74 @@ struct LibraryPickerView: View {
     private func refreshIfAuthorized() {
         guard authStatus == .authorized || authStatus == .limited else { return }
         guard fetchResult == nil else { return }
-        reloadFetchResult()
         compressMarks = SizeScanCache.loadMarks()
-        scanSizes()
+        reloadFetchResult(triggerScan: true)
     }
 
-    /// 大小扫描：后台线程分批（每 40 个）回传，网格与筛选渐进更新，不再卡死主线程
-    /// 大小扫描：持久缓存优先。
-    /// 相册标记未变 → 直接复用缓存，零扫描（VideoDuck"打开即用"的关键）；
-    /// 标记变了 → 先用缓存打底，只重扫缓存里没有的素材，扫完写回缓存。
-    /// 大小扫描：持久缓存优先，静默后台进行（网格即时显示，大小逐格原位补上）。
-    /// 相册标记未变 → 直接复用缓存，零扫描；变了 → 缓存打底只实扫缺失项，扫完写回。
+    /// 大小扫描：内存/持久缓存优先 + 按素材 modificationDate 增量判断，不再因单张变更全库重扫。
+    /// 首屏 120 项优先回传，每 2000 条新扫描增量落盘，关闭页面也会保留进度。
     private func scanSizes() {
-        var snapshot: [PHAsset] = []
-        fetchResult?.enumerateObjects { asset, _, _ in
-            snapshot.append(asset)
-        }
+        scanTask?.cancel()
+        let currentFilter = filter
+        scanTask = Task.detached(priority: .utility) {
+            let fetched = MediaLibrary.sharedFetchResult(filter: currentFilter)
+            let store = SizeScanCache.load()
+            let cached = store.entries
 
-        Task { @MainActor in
-        // 缓存读取放后台：2.9 万条 JSON 解码约 100-400ms，不放主线程（首开"卡很久"元凶之一）
-        let store = await Task.detached(priority: .userInitiated) { SizeScanCache.load() }.value
-        let cachedTokenMatch = store.modToken == SizeScanCache.currentToken()
-        let cached = store.entries
-
-        // 缓存打底（主线程只做字典合并，毫秒级）
-        if !cached.isEmpty {
             var bootS: [String: Int64] = [:]
             var bootN: [String: String] = [:]
-            for a in snapshot {
-                if let e = cached[a.localIdentifier] {
-                    bootS[a.localIdentifier] = e.size
-                    bootN[a.localIdentifier] = e.name
+            var needScan: [PHAsset] = []
+
+            fetched.enumerateObjects { a, _, stop in
+                if Task.isCancelled {
+                    stop.pointee = true
+                    return
+                }
+                let id = a.localIdentifier
+                let modAt = a.modificationDate?.timeIntervalSince1970
+                if let e = cached[id], SizeScanCache.isFresh(entry: e, assetModifiedAt: modAt) {
+                    bootS[id] = e.size
+                    bootN[id] = e.name
+                } else {
+                    needScan.append(a)
                 }
             }
-            sizes.merge(bootS) { _, new in new }
-            names.merge(bootN) { _, new in new }
-            rebuildDisplayList()
-        }
+            guard !Task.isCancelled else { return }
 
-        // 需要实扫的：缓存缺失，或相册标记变了（缓存整体不可信）
-        let needScan = snapshot.filter { a in
-            if !cachedTokenMatch { return true }
-            return cached[a.localIdentifier] == nil
-        }
-        guard !needScan.isEmpty else { return }
+            if !bootS.isEmpty {
+                let s0 = bootS
+                let n0 = bootN
+                await MainActor.run {
+                    self.sizes.merge(s0) { _, new in new }
+                    self.names.merge(n0) { _, new in new }
+                    if self.sort == .sizeDesc || self.sort == .sizeAsc || self.sizeFilterBytes > 0 {
+                        self.rebuildDisplayList()
+                    }
+                }
+            }
+            guard !needScan.isEmpty else { return }
 
-        scanTask?.cancel()
-        scanTask = Task.detached {
             var batchS: [String: Int64] = [:]
             var batchN: [String: String] = [:]
-            var allS: [String: Int64] = [:]
-            var allN: [String: String] = [:]
+            var pendingPersist: [String: SizeScanCache.Entry] = [:]
             var sinceFlush = 0
+            var flushedFirstScreen = false
+
             for a in needScan {
-                if Task.isCancelled { return }
+                if Task.isCancelled { break }
                 let id = a.localIdentifier
-                if let info = MediaLibrary.resourceInfo(of: a) {
-                    let name = info.name ?? Fmt.defaultAssetName(a)
-                    batchS[id] = info.size
-                    batchN[id] = name
-                    allS[id] = info.size
-                    allN[id] = name
-                } else {
-                    let name = Fmt.defaultAssetName(a)
-                    batchS[id] = 0
-                    batchN[id] = name
-                    allS[id] = 0
-                    allN[id] = name
-                }
+                let modAt = a.modificationDate?.timeIntervalSince1970
+                let info = MediaLibrary.resourceInfo(of: a)
+                let size = info?.size ?? 0
+                let name = info?.name ?? Fmt.defaultAssetName(a)
+                batchS[id] = size
+                batchN[id] = name
+                pendingPersist[id] = SizeScanCache.Entry(size: size, name: name, modifiedAt: modAt)
                 sinceFlush += 1
-                // 渐进回传：仅传本批 500 条增量，避免 O(N^2) 字典拷贝
-                if sinceFlush >= 500 {
+
+                let threshold = flushedFirstScreen ? 500 : 120
+                if sinceFlush >= threshold {
+                    flushedFirstScreen = true
                     let flushS = batchS
                     let flushN = batchN
                     batchS.removeAll(keepingCapacity: true)
@@ -660,18 +807,17 @@ struct LibraryPickerView: View {
                         }
                     }
                 }
+                if pendingPersist.count >= 2000 {
+                    let checkpoint = pendingPersist
+                    pendingPersist.removeAll(keepingCapacity: true)
+                    SizeScanCache.mergeAndSave(entries: checkpoint)
+                }
             }
-            if Task.isCancelled { return }
-            // 写回缓存（合并到旧缓存上，更新 token）
-            var store = SizeScanCache.load()
-            for a in needScan {
-                store.entries[a.localIdentifier] = SizeScanCache.Entry(
-                    size: allS[a.localIdentifier] ?? 0,
-                    name: allN[a.localIdentifier] ?? Fmt.defaultAssetName(a)
-                )
+
+            if !pendingPersist.isEmpty {
+                SizeScanCache.mergeAndSave(entries: pendingPersist)
             }
-            store.modToken = SizeScanCache.currentToken()
-            SizeScanCache.save(store)
+            guard !Task.isCancelled else { return }
             let flushS = batchS
             let flushN = batchN
             await MainActor.run {
@@ -679,9 +825,10 @@ struct LibraryPickerView: View {
                     self.sizes.merge(flushS) { _, new in new }
                     self.names.merge(flushN) { _, new in new }
                 }
-                self.rebuildDisplayList()
+                if self.sort == .sizeDesc || self.sort == .sizeAsc || self.sizeFilterBytes > 0 {
+                    self.rebuildDisplayList()
+                }
             }
-        }
         }
     }
 
@@ -722,6 +869,23 @@ struct LibraryPickerView: View {
 
     private func selectAllFiltered() {
         DuckFeedback.light()
+        if isFastPath, let result = fetchResult {
+            result.enumerateObjects { asset, _, stop in
+                let id = asset.localIdentifier
+                if !selectedSet.contains(id) {
+                    if selectedOrder.count >= Self.selectAllLimit {
+                        selectLimitReached = true
+                        stop.pointee = true
+                        return
+                    }
+                    selectedOrder.append(id)
+                    selectedSet.insert(id)
+                    selectedIndexMap[id] = selectedOrder.count
+                    selectedItemsByID[id] = makePickedItem(asset)
+                }
+            }
+            return
+        }
         for asset in displayAssets where !selectedSet.contains(asset.localIdentifier) {
             if selectedOrder.count >= Self.selectAllLimit {
                 selectLimitReached = true
@@ -729,6 +893,8 @@ struct LibraryPickerView: View {
             }
             let id = asset.localIdentifier
             selectedOrder.append(id)
+            selectedSet.insert(id)
+            selectedIndexMap[id] = selectedOrder.count
             selectedItemsByID[id] = makePickedItem(asset)
         }
     }
@@ -750,8 +916,15 @@ struct LibraryPickerView: View {
 
     private func toggle(_ asset: PHAsset) {
         let id = asset.localIdentifier
-        if let idx = selectedOrder.firstIndex(of: id) {
-            selectedOrder.remove(at: idx)
+        if selectedSet.contains(id) {
+            selectedSet.remove(id)
+            selectedIndexMap.removeValue(forKey: id)
+            if let idx = selectedOrder.firstIndex(of: id) {
+                selectedOrder.remove(at: idx)
+                for i in idx..<selectedOrder.count {
+                    selectedIndexMap[selectedOrder[i]] = i + 1
+                }
+            }
             selectedItemsByID.removeValue(forKey: id)
         } else {
             if selectedOrder.count >= Self.selectAllLimit {
@@ -759,6 +932,8 @@ struct LibraryPickerView: View {
                 return
             }
             selectedOrder.append(id)
+            selectedSet.insert(id)
+            selectedIndexMap[id] = selectedOrder.count
             selectedItemsByID[id] = makePickedItem(asset)
         }
     }
@@ -787,41 +962,33 @@ struct LibraryPickerView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
+            guard !urls.isEmpty else { return }
+            isImportingFiles = true
             Task.detached(priority: .userInitiated) {
-                var imported: [PickedItem] = []
-                var firstError: String?
-                for url in urls {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if scoped {
-                            url.stopAccessingSecurityScopedResource()
-                        }
-                    }
-                    do {
-                        let item = try MediaLibrary.importFile(from: url)
-                        imported.append(item)
-                    } catch {
-                        if firstError == nil {
-                            firstError = error.localizedDescription
-                        }
-                    }
-                }
-                let finalImported = imported
-                let finalError = firstError
+                let outcome = MediaLibrary.importFromPickerURLs(urls)
                 await MainActor.run {
-                    for item in finalImported {
+                    isImportingFiles = false
+                    for item in outcome.items {
                         if !pickedFiles.contains(where: { f in f.filename == item.filename && f.size == item.size }) {
                             pickedFiles.append(item)
                         } else if let dupURL = item.fileURL {
                             try? FileManager.default.removeItem(at: dupURL)
                         }
                     }
-                    if let finalError {
-                        importError = finalError
+                    if let err = outcome.firstError {
+                        importAlertTitle = outcome.items.isEmpty ? "导入失败" : "部分文件未导入"
+                        importError = err
+                    } else if outcome.items.isEmpty && outcome.skippedUnsupported > 0 {
+                        importAlertTitle = "无法导入"
+                        importError = "所选文件夹中没有受支持的视频或照片（已跳过 \(outcome.skippedUnsupported) 个不支持的文件）。"
+                    } else if outcome.skippedUnsupported > 0 {
+                        importAlertTitle = "部分文件已跳过"
+                        importError = "已导入 \(outcome.items.count) 项，跳过 \(outcome.skippedUnsupported) 个不支持的文件（如 MKV / AVI / WebM 或非媒体文件）。"
                     }
                 }
             }
         case .failure(let error):
+            importAlertTitle = "导入失败"
             importError = error.localizedDescription
         }
     }

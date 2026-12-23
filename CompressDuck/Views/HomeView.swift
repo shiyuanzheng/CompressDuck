@@ -15,9 +15,10 @@ struct HomeView: View {
     @State private var showQueue = false
     @State private var showInsight = false
     @State private var showQueueInInsight = false
-    /// 累计腾出首次破 1GB 的里程碑：hero 数字回弹一次（仅一次，之后静默）
+    @State private var confirmClearPending = false
+    /// 累计腾出首次破 1GB 的里程碑：hero 数字轻柔提示一次（仅一次，之后静默）
     @AppStorage("hero.milestone1GB") private var milestone1GBDone = false
-    @State private var heroBounce = false
+    @State private var heroHighlight = false
     @State private var deviceStorage: (available: Int64, total: Int64)? = HomeView.readDeviceStorage()
 
     private var doneRecords: [CompressionRecord] {
@@ -83,20 +84,35 @@ struct HomeView: View {
                 }
             }
         }
+        .confirmationDialog(
+            "清除 \(pendingRecords.count) 个未完成任务？",
+            isPresented: $confirmClearPending,
+            titleVisibility: .visible
+        ) {
+            Button("清除任务", role: .destructive) {
+                for r in pendingRecords {
+                    modelContext.delete(r)
+                }
+                try? modelContext.save()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清除后这些任务不会自动继续，相册原片不受影响。")
+        }
     }
 
     private func checkMilestone() {
         guard !milestone1GBDone, totalFreed >= 1_000_000_000 else { return }
         milestone1GBDone = true
         guard !reduceMotion else { return }
-        heroBounce = true
+        heroHighlight = true
         Task {
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            heroBounce = false
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            heroHighlight = false
         }
     }
 
-    // MARK: 首屏读数（本设计的记忆点：台秤式大数字压在墨色基线上）
+    // MARK: 首屏读数（本设计的记忆点：台秤式大数字压在鸭黄基线上）
 
     private var heroSection: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -107,15 +123,12 @@ struct HomeView: View {
                 .font(.system(size: 52, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(Duck.ink)
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: totalFreed)
-                .scaleEffect(heroBounce ? 1.05 : 1)
-                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: heroBounce)
+                .animation(reduceMotion ? nil : DuckMotion.snap, value: totalFreed)
+                .opacity(heroHighlight ? 0.8 : 1)
+                .animation(reduceMotion ? nil : DuckMotion.snap, value: heroHighlight)
                 .onAppear { checkMilestone() }
                 .padding(.top, 4)
-            Rectangle()
-                .fill(Duck.ink)
-                .frame(width: 44, height: 4)
-                .clipShape(Capsule())
+            DuckBaseline()
                 .padding(.top, 12)
         }
         .padding(.top, 16)
@@ -248,10 +261,7 @@ struct HomeView: View {
             }
             Spacer()
             Button {
-                for r in pendingRecords {
-                    modelContext.delete(r)
-                }
-                try? modelContext.save()
+                confirmClearPending = true
             } label: {
                 Text("清除")
                     .font(.caption.weight(.semibold))

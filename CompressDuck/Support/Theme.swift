@@ -120,3 +120,14 @@ extension View {
             .frame(height: 0.5)
     }
 }
+
+/// 统一签名基线：首页账本、结果汇总、历史统计共用的 44 × 4pt 鸭黄胶囊标尺
+struct DuckBaseline: View {
+    var color: Color = Duck.duckYellow
+    var body: some View {
+        Rectangle()
+            .fill(color)
+            .frame(width: 44, height: 4)
+            .clipShape(Capsule())
+    }
+}

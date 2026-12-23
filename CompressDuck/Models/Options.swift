@@ -179,7 +179,7 @@ extension CompressionOptions {
         return targetVideoBytes != nil || audio == .remove || fps != .original || hevcSub1080
     }
 
-    /// 视频目标码率：体积优先用目标反推（totalBits / duration）；画质优先走自定义管线时按分辨率面积估
+    /// 视频目标码率：体积优先用目标反推（totalBits / duration）；画质优先按分辨率面积与画质档位估算
     func videoBitrate(durationSeconds: Double?) -> Int64 {
         if let target = targetVideoBytes, let d = durationSeconds, d > 0 {
             let totalBitsPerSecond = (Double(target) * 8.0 * 0.98) / d
@@ -190,8 +190,64 @@ extension CompressionOptions {
         let effH = Double(VideoCompressor.effectiveMaxHeight(tier: tier, cap: cap))
         let capped = effH.isFinite ? min(effH, 2160) : 2160
         let area = capped * capped * (16.0 / 9.0)
-        let bpp: Double = format == .hevc ? 0.045 : 0.08
-        return Int64(area * bpp * 30.0)
+        return Int64(max(150_000, min(area * targetBpp * 30.0, 120_000_000)))
+    }
+
+    /// 结合实际输出分辨率、帧率与源视频码率计算目标码率，避免低码率源被越压越大
+    func videoBitrate(
+        durationSeconds: Double?,
+        outputWidth: Int,
+        outputHeight: Int,
+        sourceBitrate: Double?,
+        sourceFps: Float? = nil
+    ) -> Int64 {
+        if targetVideoBytes != nil, let d = durationSeconds, d > 0 {
+            return videoBitrate(durationSeconds: d)
+        }
+        let pixels = Double(max(2, outputWidth) * max(2, outputHeight))
+        let effectiveFps: Double = {
+            if let capFps = fps.value {
+                if let s = sourceFps, s > 0 {
+                    return min(Double(capFps), Double(s))
+                }
+                return Double(capFps)
+            }
+            if let s = sourceFps, s > 0 { return Double(s) }
+            return 30.0
+        }()
+        // 60fps 按适度增益处理，避免直接翻倍
+        let fpsFactor = max(0.7, min(1.5, pow(max(10.0, effectiveFps) / 30.0, 0.55)))
+        let areaBased = pixels * targetBpp * 30.0 * fpsFactor
+        var desired = areaBased
+        if let src = sourceBitrate, src > 0 {
+            let sourceCap = src * sourceBitrateRatio
+            desired = min(desired, sourceCap)
+        }
+        return Int64(max(150_000, min(desired, 120_000_000)))
+    }
+
+    /// 目标 bpp（每像素比特数）：让高/均衡/极限三档在同一分辨率下也有明确区分
+    private var targetBpp: Double {
+        switch (format, tier) {
+        case (.hevc, .high): return 0.065
+        case (.hevc, .medium): return 0.045
+        case (.hevc, .low): return 0.030
+        case (.h264, .high): return 0.110
+        case (.h264, .medium): return 0.075
+        case (.h264, .low): return 0.050
+        }
+    }
+
+    /// 相对源视频码率上限比例，确保低码率源也能真正变小
+    private var sourceBitrateRatio: Double {
+        switch (format, tier) {
+        case (.hevc, .high): return 0.72
+        case (.hevc, .medium): return 0.50
+        case (.hevc, .low): return 0.35
+        case (.h264, .high): return 0.85
+        case (.h264, .medium): return 0.65
+        case (.h264, .low): return 0.45
+        }
     }
 
     /// 粗略预估输出体积（设置页"预计可省"）
@@ -247,6 +303,7 @@ enum CompressionError: LocalizedError {
     case noData
     case assetGone
     case unsupportedFile
+    case unsupportedContainer(String)
     case sourceGone
     case saveFailed
 
@@ -257,6 +314,8 @@ enum CompressionError: LocalizedError {
         case .noData: return "无法读取原始文件"
         case .assetGone: return "素材已不在相册中"
         case .unsupportedFile: return "暂不支持的文件类型"
+        case .unsupportedContainer(let ext):
+            return "暂不支持 \(ext.uppercased()) 格式视频（iOS 原生仅支持 MOV / MP4 / M4V / 3GP）"
         case .sourceGone: return "源文件已不存在"
         case .saveFailed: return "保存到相册失败"
         }

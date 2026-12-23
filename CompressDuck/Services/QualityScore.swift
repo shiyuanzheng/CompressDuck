@@ -8,15 +8,17 @@ import UIKit
 /// 只做粗粒度提示，不承诺客观准确。
 enum QualityScore {
     static func score(original: Data, compressed: Data) -> Int? {
-        guard let srcA = CGImageSourceCreateWithData(original as CFData, nil),
-              let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, thumbOpts() as CFDictionary) else { return nil }
-        guard let srcB = CGImageSourceCreateWithData(compressed as CFData, nil),
-              let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, thumbOpts() as CFDictionary) else { return nil }
-        guard let grayA = grayscale(cgA), let grayB = grayscale(cgB) else { return nil }
-        let psnr = computePSNR(grayA, grayB)
-        // PSNR → 0..100 线性映射（26dB≈65 分，50dB≈99 分）
-        let mapped = Int(((psnr - 26) / (50 - 26)) * 34 + 65)
-        return max(50, min(99, mapped))
+        autoreleasepool {
+            guard let srcA = CGImageSourceCreateWithData(original as CFData, nil),
+                  let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, thumbOpts() as CFDictionary) else { return nil }
+            guard let srcB = CGImageSourceCreateWithData(compressed as CFData, nil),
+                  let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, thumbOpts() as CFDictionary) else { return nil }
+            guard let grayA = grayscale(cgA), let grayB = grayscale(cgB) else { return nil }
+            let psnr = computePSNR(grayA, grayB)
+            // PSNR → 0..100 线性映射（26dB≈65 分，50dB≈99 分）
+            let mapped = Int(((psnr - 26) / (50 - 26)) * 34 + 65)
+            return max(50, min(99, mapped))
+        }
     }
 
     private static func thumbOpts() -> [CFString: Any] {
@@ -24,7 +26,7 @@ enum QualityScore {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: 64,
-            kCGImageSourceShouldCacheImmediately: true
+            kCGImageSourceShouldCache: false
         ]
     }
 

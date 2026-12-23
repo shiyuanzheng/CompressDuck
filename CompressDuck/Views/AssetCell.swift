@@ -12,6 +12,13 @@ struct AssetCell: View {
 
     @State private var image: UIImage?
     @State private var loadedKey: String = ""
+    @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
+
+    static let thumbnailPixelSize: CGSize = {
+        let scale = UIScreen.main.scale
+        let side = min(400, max(200, Int((UIScreen.main.bounds.width / 3.0) * scale)))
+        return CGSize(width: side, height: side)
+    }()
 
     var body: some View {
         Button {
@@ -45,6 +52,7 @@ struct AssetCell: View {
         .accessibilityLabel(asset.mediaType == .video ? "视频，\(size.map { Fmt.bytesShort($0) } ?? "")" : "照片，\(size.map { Fmt.bytesShort($0) } ?? "")")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .task(id: asset.localIdentifier) { loadImage() }
+        .onDisappear { cancelRequest() }
     }
 
     private var baseImage: some View {
@@ -107,10 +115,20 @@ struct AssetCell: View {
             ZStack(alignment: .topTrailing) {
                 Rectangle()
                     .strokeBorder(Duck.duckYellow, lineWidth: 3)
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Duck.onYellow, Duck.duckYellow)
-                    .padding(4)
+                if let index {
+                    Text("\(index)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Duck.onYellow)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .padding(.horizontal, index >= 100 ? 4 : 0)
+                        .background(Capsule().fill(Duck.duckYellow))
+                        .padding(4)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Duck.onYellow, Duck.duckYellow)
+                        .padding(4)
+                }
             }
         }
     }
@@ -118,16 +136,28 @@ struct AssetCell: View {
     private func loadImage() {
         let key = asset.localIdentifier
         guard loadedKey != key else { return }
+        cancelRequest()
         loadedKey = key
         image = nil
-        let scale = UIScreen.main.scale
-        let side = Int(160 * scale)
-        MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: side, height: side)) { img in
-            Task { @MainActor in
-                if loadedKey == key, let img {
-                    image = img
+        requestID = MediaLibrary.thumbnail(asset: asset, pixelSize: Self.thumbnailPixelSize) { img in
+            guard let img else { return }
+            if Thread.isMainThread {
+                if loadedKey == key { image = img }
+            } else {
+                DispatchQueue.main.async {
+                    if loadedKey == key { image = img }
                 }
             }
+        }
+    }
+
+    private func cancelRequest() {
+        if requestID != PHInvalidImageRequestID {
+            MediaLibrary.cancelThumbnail(requestID)
+            requestID = PHInvalidImageRequestID
+        }
+        if image == nil {
+            loadedKey = ""
         }
     }
 }

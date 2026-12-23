@@ -1,7 +1,10 @@
 import SwiftUI
+import SwiftData
 import Photos
+import PhotosUI
 
 struct SettingsView: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage(SettingsKeys.defaultTier) private var defaultTier: String = QualityTier.medium.rawValue
     @AppStorage(SettingsKeys.defaultCap) private var defaultCap: String = ResolutionCap.original.rawValue
     @AppStorage(SettingsKeys.defaultFormat) private var defaultFormat: String = OutputFormat.hevc.rawValue
@@ -52,7 +55,18 @@ struct SettingsView: View {
                         Text(authText)
                             .foregroundStyle(Duck.muted)
                     }
-                    if authStatus == .denied || authStatus == .restricted {
+                    if authStatus == .limited {
+                        Button("添加更多可访问照片") {
+                            presentLimitedPicker()
+                        }
+                        .foregroundStyle(Duck.accent)
+                        Button("去系统设置修改权限") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .foregroundStyle(Duck.accent)
+                    } else if authStatus == .denied || authStatus == .restricted {
                         Button("去系统设置授权") {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
@@ -65,8 +79,15 @@ struct SettingsView: View {
                 .listRowSeparatorTint(Duck.hairline)
                 Section("其他") {
                     Button("清理临时文件") {
-                        // 只清理旧文件，不动进行中的任务（见 CleanupService.cleanLeftovers）
-                        CleanupService.cleanLeftovers()
+                        // 只清理旧文件，不动进行中/待处理/待重试任务引用的源文件
+                        let records = (try? modelContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
+                        let protected = Set(
+                            records
+                                .filter { $0.status == .pending || $0.status == .running || $0.status == .failed }
+                                .compactMap(\.sourceFilePath)
+                                .filter { !$0.isEmpty }
+                        )
+                        CleanupService.cleanLeftovers(excludingPaths: protected)
                         showCleanedAlert = true
                     }
                     .foregroundStyle(Duck.accent)
@@ -111,6 +132,18 @@ struct SettingsView: View {
         case .restricted: return "受限"
         @unknown default: return "未知"
         }
+    }
+
+    private func presentLimitedPicker() {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        guard let root = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
     }
 
     private var versionText: String {

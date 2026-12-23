@@ -96,10 +96,7 @@ struct HistoryView: View {
                     Text(Fmt.bytes(totalFreed))
                         .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(Duck.ink)
-                    Rectangle()
-                        .fill(Duck.duckYellow)
-                        .frame(width: 44, height: 4)
-                        .clipShape(Capsule())
+                    DuckBaseline()
                     Text("共 \(doneRecords.count) 个文件，平均省 \(avgText)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(Duck.muted)
@@ -120,21 +117,12 @@ struct HistoryView: View {
 
             if recentlyDeletedCount > 0 {
                 Section {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(Duck.accent)
-                            .font(.subheadline)
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("已移入相册「最近删除」")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Duck.ink)
-                            Text("\(recentlyDeletedCount) 个原片已移入「最近删除」（可释放 \(Fmt.bytes(recentlyDeletedBytes))）。前往系统「照片 → 最近删除」清空后才会立即腾出本机空间。")
-                                .font(.caption)
-                                .foregroundStyle(Duck.muted)
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    RecentlyDeletedHintCard(
+                        count: recentlyDeletedCount,
+                        bytes: recentlyDeletedBytes,
+                        showBackground: false
+                    )
+                    .padding(.vertical, 4)
                     .listRowBackground(Duck.surface)
                     .listRowSeparatorTint(Duck.hairline)
                 }
@@ -301,10 +289,10 @@ struct HistoryView: View {
     }
 
     private var pendingDeleteCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("待删原片", systemImage: "trash.circle.fill")
-                    .font(.subheadline.weight(.bold))
+                Label("待删原片", systemImage: "trash.circle")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Duck.ink)
                 Spacer()
                 Button(onlyPendingDelete ? "显示全部" : "仅看这些") {
@@ -314,28 +302,28 @@ struct HistoryView: View {
                 .foregroundStyle(Duck.accent)
             }
             Text("有 \(pendingDeleteRecords.count) 个已压缩原片尚未删除，删掉可再腾出 \(Fmt.bytes(pendingDeleteBytes))。")
-                .font(.caption)
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(Duck.muted)
             Button {
                 Task { await deleteOriginals(for: pendingDeleteRecords) }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     if isDeletingOriginals {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isDeletingOriginals ? "等待系统确认…" : "批量删除 \(pendingDeleteRecords.count) 个原片")
-                        .font(.subheadline.weight(.semibold))
+                    Text(isDeletingOriginals ? "等待系统确认" : "批量删除 \(pendingDeleteRecords.count) 个原片")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.12)))
-                .foregroundStyle(Color.red)
+                .padding(.vertical, 12)
+                .background(Capsule().fill(Duck.red.opacity(0.12)))
+                .foregroundStyle(Duck.red)
             }
             .buttonStyle(.plain)
             .disabled(isDeletingOriginals)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 
     private func deleteOriginals(for targets: [CompressionRecord]) async {

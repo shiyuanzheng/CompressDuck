@@ -26,9 +26,8 @@ struct SpaceInsightView: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SettingsKeys.skipLivePhoto) private var skipLivePhoto: Bool = true
-    @State private var assets: [PHAsset] = []
-    @State private var sizes: [String: Int64] = [:]
-    @State private var names: [String: String] = [:]
+    @State private var rankedItems: [PickedItem] = []
+    @State private var itemsByID: [String: PickedItem] = [:]
     @State private var localFlags: [String: Bool] = [:]
     @State private var compressMarks: [String: SizeScanCache.CompressMark] = [:]
     @State private var selected: Set<String> = []
@@ -36,27 +35,10 @@ struct SpaceInsightView: View {
     @State private var localOnly = false
     @State private var hideCompressed = false
     @State private var scanDone = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var showSetup = false
     @State private var pendingItems: [PickedItem] = []
-
-    private var allMeasuredItems: [PickedItem] {
-        assets
-            .filter { (sizes[$0.localIdentifier] ?? 0) > 0 }
-            .sorted { (sizes[$0.localIdentifier] ?? 0) > (sizes[$1.localIdentifier] ?? 0) }
-            .map { a in
-                PickedItem(
-                    id: a.localIdentifier,
-                    kind: a.mediaType == .video ? .video : .photo,
-                    size: sizes[a.localIdentifier] ?? 0,
-                    filename: names[a.localIdentifier] ?? Fmt.defaultAssetName(a),
-                    asset: a,
-                    fileURL: nil,
-                    duration: a.mediaType == .video ? a.duration : nil,
-                    isLivePhoto: a.playbackStyle == .livePhoto
-                )
-            }
-    }
 
     private func matchesCategory(_ item: PickedItem) -> Bool {
         guard let asset = item.asset else { return false }
@@ -76,7 +58,7 @@ struct SpaceInsightView: View {
 
     private var filteredItems: [PickedItem] {
         Array(
-            allMeasuredItems
+            rankedItems
                 .filter { item in
                     guard matchesCategory(item) else { return false }
                     if localOnly && !isLocal(item.id) { return false }
@@ -108,7 +90,7 @@ struct SpaceInsightView: View {
     }
 
     private var selectedItems: [PickedItem] {
-        allMeasuredItems.filter { selected.contains($0.id) }
+        selected.compactMap { itemsByID[$0] }.sorted { $0.size > $1.size }
     }
 
     private var selectedTotal: Int64 {
@@ -169,6 +151,10 @@ struct SpaceInsightView: View {
                 }
             }
             .task { load() }
+            .onDisappear {
+                scanTask?.cancel()
+                scanTask = nil
+            }
             .sheet(isPresented: $showSetup) {
                 CompressionSetupView(items: pendingItems) { items, options in
                     showSetup = false
@@ -260,6 +246,10 @@ struct SpaceInsightView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                Rectangle()
+                    .fill(Duck.hairline)
+                    .frame(width: 1, height: 20)
+                    .padding(.horizontal, 4)
                 Button {
                     localOnly.toggle()
                 } label: {
@@ -302,10 +292,10 @@ struct SpaceInsightView: View {
     private var summaryBanner: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("本机占用 \(Fmt.bytes(localTotalBytes))")
+                Text("当前 Top \(filteredItems.count) 本机占用 \(Fmt.bytes(localTotalBytes))")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.ink)
-                Text(cloudTotalBytes > 0 ? "另有 \(Fmt.bytes(cloudTotalBytes)) 仅存 iCloud 云端" : "当前分组均为本机文件")
+                Text(cloudTotalBytes > 0 ? "另有 \(Fmt.bytes(cloudTotalBytes)) 仅存 iCloud 云端（仅统计当前展示项）" : "当前展示项均为本机文件")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Duck.muted)
             }
@@ -397,7 +387,7 @@ struct SpaceInsightView: View {
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(color.opacity(0.14)))
+            .background(Capsule().fill(color.opacity(0.14)))
             .foregroundStyle(Duck.ink)
     }
 
@@ -451,57 +441,151 @@ struct SpaceInsightView: View {
 
     private func load() {
         guard authStatus == .authorized || authStatus == .limited else { return }
-        if assets.isEmpty {
-            assets = MediaLibrary.fetchAssets(filter: nil)
-            Task.detached {
-                var s: [String: Int64] = [:]
-                var n: [String: String] = [:]
-                var localMap: [String: Bool] = [:]
-                let store = SizeScanCache.load()
-                let tokenOK = store.modToken == SizeScanCache.currentToken()
-                var need: [PHAsset] = []
-                for a in self.assets {
-                    if tokenOK, let e = store.entries[a.localIdentifier] {
-                        s[a.localIdentifier] = e.size
-                        n[a.localIdentifier] = e.name
-                    } else {
-                        need.append(a)
+        guard rankedItems.isEmpty, scanTask == nil else { return }
+
+        scanTask = Task.detached(priority: .userInitiated) {
+            let fetched = MediaLibrary.sharedFetchResult(filter: nil)
+            let store = SizeScanCache.load()
+            let cached = store.entries
+
+            var measured: [(asset: PHAsset, size: Int64, name: String)] = []
+            measured.reserveCapacity(fetched.count)
+            var need: [PHAsset] = []
+
+            fetched.enumerateObjects { a, _, stop in
+                if Task.isCancelled {
+                    stop.pointee = true
+                    return
+                }
+                let id = a.localIdentifier
+                let modAt = a.modificationDate?.timeIntervalSince1970
+                if let e = cached[id], SizeScanCache.isFresh(entry: e, assetModifiedAt: modAt) {
+                    if e.size > 0 {
+                        measured.append((asset: a, size: e.size, name: e.name))
+                    }
+                } else {
+                    need.append(a)
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            if !need.isEmpty {
+                var pendingPersist: [String: SizeScanCache.Entry] = [:]
+                for a in need {
+                    if Task.isCancelled { break }
+                    let id = a.localIdentifier
+                    let modAt = a.modificationDate?.timeIntervalSince1970
+                    // 单次 assetResources 调用同时取回 size + filename，速度较此前翻倍
+                    let info = MediaLibrary.resourceInfo(of: a)
+                    let size = info?.size ?? 0
+                    let name = info?.name ?? Fmt.defaultAssetName(a)
+                    pendingPersist[id] = SizeScanCache.Entry(size: size, name: name, modifiedAt: modAt)
+                    if size > 0 {
+                        measured.append((asset: a, size: size, name: name))
+                    }
+                    if pendingPersist.count >= 2000 {
+                        let checkpoint = pendingPersist
+                        pendingPersist.removeAll(keepingCapacity: true)
+                        SizeScanCache.mergeAndSave(entries: checkpoint)
                     }
                 }
-                if !need.isEmpty {
-                    for a in need {
-                        s[a.localIdentifier] = MediaLibrary.fileSize(of: a) ?? 0
-                        n[a.localIdentifier] = MediaLibrary.originalFilename(of: a) ?? Fmt.defaultAssetName(a)
-                    }
-                    var store = SizeScanCache.load()
-                    for a in need {
-                        store.entries[a.localIdentifier] = SizeScanCache.Entry(
-                            size: s[a.localIdentifier] ?? 0,
-                            name: n[a.localIdentifier] ?? Fmt.defaultAssetName(a)
-                        )
-                    }
-                    store.modToken = SizeScanCache.currentToken()
-                    SizeScanCache.save(store)
+                if !pendingPersist.isEmpty {
+                    SizeScanCache.mergeAndSave(entries: pendingPersist)
                 }
-                // 仅对最大的前 150 个候选探测本机可用状态，兼顾准确度与扫描速度
-                let topCandidates = self.assets
-                    .filter { (s[$0.localIdentifier] ?? 0) > 0 }
-                    .sorted { (s[$0.localIdentifier] ?? 0) > (s[$1.localIdentifier] ?? 0) }
-                    .prefix(150)
-                for a in topCandidates {
-                    localMap[a.localIdentifier] = MediaLibrary.isLocallyAvailable(of: a)
+            }
+            guard !Task.isCancelled else { return }
+
+            measured.sort { $0.size > $1.size }
+
+            // 仅保留各分组头部候选（最多 150 项/组以支撑“隐藏已压/仅看本机”筛选补位），
+            // 同时仅对每组前 50 项探测 iCloud 状态，兼顾准确度与扫描速度。
+            let keepPerCategory = 150
+            let probeLocalPerCategory = 50
+            var allCount = 0
+            var videoCount = 0
+            var uhdCount = 0
+            var screenCount = 0
+            var photoCount = 0
+            var seen = Set<String>()
+            var topItems: [PickedItem] = []
+            var lookup: [String: PickedItem] = [:]
+            var localMap: [String: Bool] = [:]
+
+            for entry in measured {
+                if Task.isCancelled { return }
+                if allCount >= keepPerCategory
+                    && videoCount >= keepPerCategory
+                    && uhdCount >= keepPerCategory
+                    && screenCount >= keepPerCategory
+                    && photoCount >= keepPerCategory {
+                    break
                 }
-                let finalS = s
-                let finalN = n
-                let finalLocal = localMap
-                let finalMarks = SizeScanCache.loadMarks()
-                await MainActor.run {
-                    self.sizes = finalS
-                    self.names = finalN
-                    self.localFlags = finalLocal
-                    self.compressMarks = finalMarks
-                    self.scanDone = true
+                let a = entry.asset
+                let isVideo = a.mediaType == .video
+                let is4K = isVideo && MediaLibrary.is4KVideo(asset: a)
+                let isScreen = isVideo && MediaLibrary.isScreenRecording(asset: a, filename: entry.name)
+
+                var keep = false
+                var shouldProbeLocal = false
+                if allCount < keepPerCategory {
+                    if allCount < probeLocalPerCategory { shouldProbeLocal = true }
+                    allCount += 1
+                    keep = true
                 }
+                if isVideo && videoCount < keepPerCategory {
+                    if videoCount < probeLocalPerCategory { shouldProbeLocal = true }
+                    videoCount += 1
+                    keep = true
+                }
+                if is4K && uhdCount < keepPerCategory {
+                    if uhdCount < probeLocalPerCategory { shouldProbeLocal = true }
+                    uhdCount += 1
+                    keep = true
+                }
+                if isScreen && screenCount < keepPerCategory {
+                    if screenCount < probeLocalPerCategory { shouldProbeLocal = true }
+                    screenCount += 1
+                    keep = true
+                }
+                if !isVideo && photoCount < keepPerCategory {
+                    if photoCount < probeLocalPerCategory { shouldProbeLocal = true }
+                    photoCount += 1
+                    keep = true
+                }
+
+                guard keep else { continue }
+                let id = a.localIdentifier
+                if seen.insert(id).inserted {
+                    let item = PickedItem(
+                        id: id,
+                        kind: isVideo ? .video : .photo,
+                        size: entry.size,
+                        filename: entry.name,
+                        asset: a,
+                        fileURL: nil,
+                        duration: isVideo ? a.duration : nil,
+                        isLivePhoto: a.playbackStyle == .livePhoto
+                    )
+                    topItems.append(item)
+                    lookup[id] = item
+                }
+                if shouldProbeLocal && localMap[id] == nil {
+                    localMap[id] = MediaLibrary.isLocallyAvailable(of: a)
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            let finalMarks = SizeScanCache.loadMarks()
+            let finalItems = topItems
+            let finalLookup = lookup
+            let finalLocal = localMap
+            await MainActor.run {
+                self.rankedItems = finalItems
+                self.itemsByID = finalLookup
+                self.localFlags = finalLocal
+                self.compressMarks = finalMarks
+                self.scanDone = true
+                self.scanTask = nil
             }
         }
     }
