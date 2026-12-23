@@ -8,15 +8,17 @@ import UIKit
 /// 只做粗粒度提示，不承诺客观准确。
 enum QualityScore {
     static func score(original: Data, compressed: Data) -> Int? {
-        autoreleasepool {
+        return autoreleasepool { () -> Int? in
+            let options = thumbOpts() as CFDictionary
             guard let srcA = CGImageSourceCreateWithData(original as CFData, nil),
-                  let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, thumbOpts() as CFDictionary) else { return nil }
+                  let cgA = CGImageSourceCreateThumbnailAtIndex(srcA, 0, options) else { return nil }
             guard let srcB = CGImageSourceCreateWithData(compressed as CFData, nil),
-                  let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, thumbOpts() as CFDictionary) else { return nil }
+                  let cgB = CGImageSourceCreateThumbnailAtIndex(srcB, 0, options) else { return nil }
             guard let grayA = grayscale(cgA), let grayB = grayscale(cgB) else { return nil }
             let psnr = computePSNR(grayA, grayB)
             // PSNR → 0..100 线性映射（26dB≈65 分，50dB≈99 分）
-            let mapped = Int(((psnr - 26) / (50 - 26)) * 34 + 65)
+            let normalized = (psnr - 26.0) / 24.0
+            let mapped = Int(normalized * 34.0 + 65.0)
             return max(50, min(99, mapped))
         }
     }
