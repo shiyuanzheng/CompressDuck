@@ -415,7 +415,7 @@ struct RecordRow: View {
                 }
             }
         case .skipped:
-            Text("已是最优，未改动")
+            Text(record.errorText ?? "已是最优，未改动")
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
         case .failed:

@@ -156,7 +156,7 @@ struct QueueView: View {
     private func noCompressedReason(failed: Int, canceled: Int, skipped: Int) -> String {
         if failed > 0 { return "\(failed) 个文件压缩失败，可在下方单独重试" }
         if canceled > 0 { return "\(canceled) 个任务已取消" }
-        if skipped > 0 { return "这些文件已经足够小，压缩后反而更大，保持原样" }
+        if skipped > 0 { return "这些文件压缩后没能再变小，保持原样" }
         return "没有可压缩的内容"
     }
 
@@ -322,7 +322,7 @@ extension JobRow {
                     Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
                 }
             case .skipped:
-                Text("已是最优，未改动")
+                Text(job.record.errorText ?? "已是最优，未改动")
             case .failed:
                 Text(job.record.errorText ?? "失败")
                     .foregroundStyle(Duck.red)
@@ -332,7 +332,7 @@ extension JobRow {
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(job.record.status == .failed ? Duck.red : Duck.muted)
-        .lineLimit(job.phase == .failed ? 3 : 1)
+        .lineLimit(job.phase == .failed ? 3 : (job.phase == .skipped ? 2 : 1))
     }
 
     var savedRatio: Double {

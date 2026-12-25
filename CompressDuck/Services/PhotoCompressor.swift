@@ -21,7 +21,7 @@ enum PhotoCompressor {
             }
             let srcType = CGImageSourceGetType(src) as String?
             if srcType == UTType.gif.identifier {
-                return try compressAnimatedGif(data: data, options: options)
+                return try compressGif(data: data, options: options)
             }
 
             let targetUTI: CFString = (options.format == .hevc && supportsHEIC)
@@ -180,7 +180,36 @@ enum PhotoCompressor {
     }
 
     /// 动图 GIF：逐帧缩放重编码（保留每帧延迟与循环次数）
-    static func compressAnimatedGif(data: Data, options: CompressionOptions) throws -> Data {
+    ///
+    /// GIF 编码器没有质量参数，同分辨率重编码的产物必然 ≈ 原文件，
+    /// 会被上层判成"已是最优"。这里在压不小的时候主动降一档尺寸再试一次，
+    /// 避免动图完全压不动。
+    private static func compressGif(data: Data, options: CompressionOptions) throws -> Data {
+        let first = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
+        let floor = Int64(Double(data.count) * 0.99)
+        if Int64(first.count) < floor { return first }
+        let shrinkDim = gifShrinkMaxDim(data: data)
+        guard shrinkDim > 0 else { return first }
+        let second = try compressAnimatedGif(data: data, maxDim: shrinkDim)
+        return second.count < first.count ? second : first
+    }
+
+    /// GIF 缩放兜底的最长边上限：原图最长边的 80%（不低于 240）
+    static func gifShrinkMaxDim(pixelWidth: Int, pixelHeight: Int) -> Int {
+        let longest = max(pixelWidth, pixelHeight)
+        guard longest > 0 else { return 0 }
+        return max(240, Int(Double(longest) * 0.8))
+    }
+
+    private static func gifShrinkMaxDim(data: Data) -> Int {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return 0 }
+        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        return gifShrinkMaxDim(pixelWidth: w, pixelHeight: h)
+    }
+
+    static func compressAnimatedGif(data: Data, maxDim: Int?) throws -> Data {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw CompressionError.noData
         }
@@ -208,7 +237,7 @@ enum PhotoCompressor {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCache: false
         ]
-        if let maxDim = options.cap.photoMaxDim {
+        if let maxDim {
             thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = maxDim
         }
 
@@ -216,7 +245,7 @@ enum PhotoCompressor {
         for index in 0..<frameCount {
             autoreleasepool {
                 let frame: CGImage?
-                if options.cap.photoMaxDim != nil {
+                if maxDim != nil {
                     frame = CGImageSourceCreateThumbnailAtIndex(src, index, thumbOpts as CFDictionary)
                 } else {
                     frame = CGImageSourceCreateImageAtIndex(src, index, [kCGImageSourceShouldCache: false] as CFDictionary)

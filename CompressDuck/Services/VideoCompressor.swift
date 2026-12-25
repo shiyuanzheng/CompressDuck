@@ -102,7 +102,21 @@ enum VideoCompressor {
         return nil
     }
 
-    private static func preflight(asset: AVAsset, options: CompressionOptions) async throws -> VideoPreflight {
+    /// 源码率基准：轨道码率与文件平均码率取较小值。
+    ///
+    /// 目标码率的上限约束（`sourceBitrate × ratio`）必须建立在"真实码率"上：
+    /// `estimatedDataRate` 缺失（容器未写码率）或失真时约束会消失，目标码率退化成
+    /// 与源码率无关的面积模型，可能高于真实码率，编码结果反而比原文件大。
+    /// 文件平均码率始终可算（含音轨与容器开销，是保守上界），两者取小即可保证
+    /// 目标码率低于实际平均码率，产物必然更小。
+    static func effectiveSourceBitrate(trackRate: Double, fileRate: Double) -> Double {
+        let track = trackRate.isFinite && trackRate > 0 ? trackRate : 0
+        let file = fileRate.isFinite && fileRate > 0 ? fileRate : 0
+        if track > 0 && file > 0 { return min(track, file) }
+        return max(track, file)
+    }
+
+    private static func preflight(asset: AVAsset, options: CompressionOptions, inputURL: URL) async throws -> VideoPreflight {
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw CompressionError.encodeFailed
         }
@@ -115,7 +129,13 @@ enum VideoCompressor {
         let naturalSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
         let estRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
-        let sourceBitrate = (estRate.isFinite && estRate > 0) ? estRate : 0
+        let trackRate = (estRate.isFinite && estRate > 0) ? estRate : 0
+        // 实际输入文件的平均码率（含音轨与容器开销）。estimatedDataRate 缺失或失真时，
+        // 只靠它做上限约束会让目标码率退化成纯面积模型，可能高于源码率 →
+        // 产物比原文件还大 → 被上层判成"已是最优"，用户表现为"有空间却压不了"。
+        let fileBytes = FileManager.default.fileSize(at: inputURL)
+        let fileRate = durationSeconds > 0 ? Double(fileBytes) * 8.0 / durationSeconds : 0
+        let sourceBitrate = effectiveSourceBitrate(trackRate: trackRate, fileRate: fileRate)
         let rawFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
         let sourceFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
         let formatDescs = (try? await videoTrack.load(.formatDescriptions)) ?? []
@@ -154,7 +174,7 @@ enum VideoCompressor {
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> Output {
         let asset = AVAsset(url: inputURL)
-        let info = try await preflight(asset: asset, options: options)
+        let info = try await preflight(asset: asset, options: options, inputURL: inputURL)
         let codec: AVVideoCodecType = options.format == .hevc ? .hevc : .h264
         let expectedFps: Int? = {
             if let cap = options.fps.value {

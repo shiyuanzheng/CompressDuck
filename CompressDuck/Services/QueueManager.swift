@@ -544,6 +544,7 @@ final class QueueManager {
         let floor = Int64(Double(data.count) * 0.99)
         if data.count > 0 && Int64(outData.count) >= floor {
             record.statusRaw = JobStatus.skipped.rawValue
+            record.errorText = Fmt.skipReason(inputBytes: Int64(data.count), outputBytes: Int64(outData.count))
             record.finishedAt = Date()
             jobs[index].phase = .skipped
             saveContext()
@@ -576,24 +577,16 @@ final class QueueManager {
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> Bool {
         let record = jobs[index].record
-        let out = try await VideoCompressor.compress(
+        var out = try await VideoCompressor.compress(
             inputURL: inputURL,
             options: options,
             shouldCancel: shouldCancel,
             onProgress: onProgress
         )
-        let floor = Int64(Double(record.inputBytes) * 0.99)
-        if record.inputBytes > 0 && out.bytes >= floor {
-            record.statusRaw = JobStatus.skipped.rawValue
-            record.finishedAt = Date()
-            jobs[index].phase = .skipped
-            try? FileManager.default.removeItem(at: out.url)
-            saveContext()
-            return true
-        }
 
-        var finalOut = out
-        if let target = options.targetVideoBytes, target > 0, out.bytes > 0 {
+        // 目标体积模式：用户指定了目标大小时，按目标逼近（两遍编码）。
+        // 只有目标本身比原片小才值得追，目标不比原片小就保持原样，不做无用的二次编码。
+        if let target = options.targetVideoBytes, target > 0, out.bytes > 0, target < record.inputBytes {
             let deviation = abs(Double(out.bytes - target)) / Double(target)
             if deviation > 0.15 {
                 let dur = out.durationSeconds
@@ -616,18 +609,92 @@ final class QueueManager {
                 )
                 let secondDeviation = abs(Double(second.bytes - target)) / Double(target)
                 if secondDeviation < deviation {
-                    try? FileManager.default.removeItem(at: finalOut.url)
-                    finalOut = second
+                    try? FileManager.default.removeItem(at: out.url)
+                    out = second
                 } else {
                     try? FileManager.default.removeItem(at: second.url)
                 }
             }
         }
-        record.outputBytes = finalOut.bytes
-        jobs[index].outputURL = finalOut.url
-        jobs[index].outputBytes = finalOut.bytes
+
+        // 未指定目标体积时，产物必须比原文件小。首遍压不小（目标码率模型偏差、
+        // 源本身高效等）就按实际平均码率下调到 85% 再压一次——
+        // 这条兜底只在"原本会白跑一趟"的场景触发，正常路径不增加耗时。
+        let floor = Int64(Double(record.inputBytes) * 0.99)
+        if options.targetVideoBytes == nil, record.inputBytes > 0, out.bytes >= floor {
+            let retry = try await retryVideoSmaller(
+                index: index,
+                inputURL: inputURL,
+                options: options,
+                previous: out,
+                shouldCancel: shouldCancel,
+                onProgress: onProgress
+            )
+            if let retry {
+                if retry.bytes < floor {
+                    try? FileManager.default.removeItem(at: out.url)
+                    out = retry
+                } else {
+                    try? FileManager.default.removeItem(at: retry.url)
+                }
+            }
+        }
+
+        if record.inputBytes > 0 && out.bytes >= floor {
+            record.statusRaw = JobStatus.skipped.rawValue
+            record.errorText = Fmt.skipReason(inputBytes: record.inputBytes, outputBytes: out.bytes)
+            record.finishedAt = Date()
+            jobs[index].phase = .skipped
+            try? FileManager.default.removeItem(at: out.url)
+            saveContext()
+            return true
+        }
+
+        record.outputBytes = out.bytes
+        jobs[index].outputURL = out.url
+        jobs[index].outputBytes = out.bytes
         await autoSaveIfEnabled(index: index)
         return false
+    }
+
+    /// 兜底重压：首遍产物不比原文件小时，把目标码率压到原片平均码率的 85% 再编码一次。
+    /// 取消与致命错误照常抛出，其余失败按"压不下去"处理。
+    private func retryVideoSmaller(
+        index: Int,
+        inputURL: URL,
+        options: CompressionOptions,
+        previous: VideoCompressor.Output,
+        shouldCancel: @escaping @Sendable () -> Bool,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> VideoCompressor.Output? {
+        let record = jobs[index].record
+        guard record.inputBytes > 200_000, previous.bytes > 0 else { return nil }
+        let duration = previous.durationSeconds ?? 0
+        guard duration.isFinite, duration > 0 else { return nil }
+        let totalBps = Double(record.inputBytes) * 8.0 / duration
+        let audioBps = options.audio == .keep ? 128_000.0 : 0.0
+        let clamped = Int64(min(max(120_000, totalBps * 0.85 - audioBps), 120_000_000))
+        DuckLog.compress.info("兜底重压: 首遍 \(previous.bytes) 原片 \(record.inputBytes) 修正码率 \(clamped)")
+        let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
+        let maxDim = effH == Int.max ? nil : effH
+        do {
+            return try await VideoCompressor.exportCustom(
+                inputURL: inputURL,
+                codec: options.format == .hevc ? .hevc : .h264,
+                maxDim: maxDim,
+                targetVideoBitrate: clamped,
+                includeAudio: options.audio == .keep,
+                fpsCap: options.fps.value,
+                preserveHDR: options.preserveHDR,
+                shouldCancel: shouldCancel,
+                onProgress: onProgress
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            DuckLog.compress.info("兜底重压失败: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     // MARK: 保存 / 替换 / 删除

@@ -44,6 +44,17 @@ enum Fmt {
         String(format: "%.0f%%", max(0, min(1, v)) * 100)
     }
 
+    /// 「已是最优」的用户可读原因：说清产物与原片的实际比例，
+    /// 免得只剩一句笼统的"未改动"（分不清是本来就很小，还是压缩策略把码率定高了）
+    static func skipReason(inputBytes: Int64, outputBytes: Int64) -> String {
+        guard inputBytes > 0, outputBytes > 0 else { return "已保持原样，未改动" }
+        let ratio = Double(outputBytes) / Double(inputBytes)
+        if ratio >= 1 {
+            return "压缩后比原片还大 \(Int(((ratio - 1) * 100).rounded()))%，已保持原样"
+        }
+        return "压缩后只比原片小 \(Int(((1 - ratio) * 100).rounded()))%，已保持原样"
+    }
+
     static func dateTime(_ d: Date) -> String {
         d.formatted(.dateTime.month().day().hour().minute())
     }

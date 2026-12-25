@@ -1,5 +1,7 @@
 import XCTest
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 @testable import CompressDuck
 
 final class LogicTests: XCTestCase {
@@ -203,6 +205,116 @@ final class LogicTests: XCTestCase {
         let bLow = low.videoBitrate(durationSeconds: 60, outputWidth: 1920, outputHeight: 1080, sourceBitrate: 20_000_000, sourceFps: 30)
         XCTAssertGreaterThan(bHigh, bMed)
         XCTAssertGreaterThan(bMed, bLow)
+    }
+
+    // MARK: 源码率兜底（"有空间却压不了"的根因修复）
+
+    func testEffectiveSourceBitrateFallsBackToFileRate() {
+        // estimatedDataRate 缺失（容器没写码率）时，用文件平均码率兜底
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: 1_200_000), 1_200_000)
+        // 两者都有时取小，防止 estimatedDataRate 失真把目标码率顶高
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 20_000_000, fileRate: 8_000_000), 8_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, fileRate: 8_000_000), 7_500_000)
+        // 都取不到时返回 0，调用方按"无约束"处理
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: 0), 0)
+        // 非法值按缺失处理
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, fileRate: 1_000_000), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, fileRate: 1_000_000), 1_000_000)
+    }
+
+    func testTargetBitrateStaysBelowSourceWhenTrackRateMissing() {
+        // 场景：低码率源（容器未写码率 → estimatedDataRate = 0），默认参数
+        let fileBytes: Int64 = 3_000_000
+        let duration = 20.0
+        let fileRate = Double(fileBytes) * 8.0 / duration      // 1.2 Mbps
+        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: fileRate)
+        XCTAssertEqual(source, 1_200_000)
+
+        let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let bitrate = opts.videoBitrate(
+            durationSeconds: duration,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            sourceBitrate: source,
+            sourceFps: 30
+        )
+        // 目标码率必须明显低于源码率，否则编码产物会比原片大 → 被判"已是最优"
+        XCTAssertLessThan(Double(bitrate), source)
+        XCTAssertLessThan(Double(bitrate), source * 0.6)
+
+        // 反证：没有文件码率兜底时退化成纯面积模型，目标码率反而高于源码率
+        let areaOnly = opts.videoBitrate(
+            durationSeconds: duration,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            sourceBitrate: nil,
+            sourceFps: 30
+        )
+        XCTAssertGreaterThan(Double(areaOnly), source)
+    }
+
+    // MARK: GIF 缩放兜底
+
+    func testGifShrinkMaxDim() {
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 800, pixelHeight: 600), 640)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 100, pixelHeight: 100), 240)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 0, pixelHeight: 0), 0)
+    }
+
+    func testGifCompressionProducesSmallerOutput() throws {
+        // 造一张高熵 GIF：同分辨率重编码必然压不小，只能靠降一档尺寸压下去
+        let size = 480
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            "无法创建绘图上下文"
+        )
+        var seed: UInt64 = 0x2545_F491_4F6C_DD1D
+        for _ in 0..<4000 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            ctx.setFillColor(
+                red: CGFloat((seed >> 33) % 256) / 255.0,
+                green: CGFloat((seed >> 41) % 256) / 255.0,
+                blue: CGFloat((seed >> 49) % 256) / 255.0,
+                alpha: 1
+            )
+            ctx.fill(CGRect(
+                x: CGFloat((seed >> 17) % UInt64(size)),
+                y: CGFloat((seed >> 23) % UInt64(size)),
+                width: 12,
+                height: 12
+            ))
+        }
+        let image = try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
+            "无法创建 GIF 编码器"
+        )
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let original = gifData as Data
+
+        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let out = try PhotoCompressor.compress(data: original, options: options)
+        XCTAssertLessThan(out.count, original.count, "GIF 压缩后应小于原图")
+        XCTAssertTrue(String(decoding: out.prefix(6), as: UTF8.self).hasPrefix("GIF"))
+    }
+
+    // MARK: 跳过原因文案
+
+    func testSkipReasonExplainsActualRatio() {
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 1200).contains("还大"))
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 995).contains("只比原片小"))
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 0).contains("保持原样"))
     }
 
     // MARK: 图片输出魔数扩展名识别
