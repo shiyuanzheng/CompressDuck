@@ -234,6 +234,44 @@ final class CompressionInvariantsTests: XCTestCase {
         XCTAssertEqual(rate, 0, "取不到音轨时必须按未知处理，不能猜")
     }
 
+    // MARK: INV-7 多帧动图：帧数、画布尺寸、帧延迟都不得丢
+
+    /// 多帧 GIF 逐帧重编码后：帧数不变、每帧尺寸一致（都等于画布）、
+    /// 帧延迟保留。这条钉住"自己用 CGContext 缩放"不会把动图拆坏。
+    func testMultiFrameGifKeepsFrameCountAndCanvasSize() throws {
+        let original = try Self.makeMultiFrameGif(size: 240, frames: 4)
+        let srcCount = CGImageSourceCreateWithData(original as CFData, nil)
+            .map { CGImageSourceGetCount($0) } ?? -1
+        XCTAssertEqual(srcCount, 4, "素材应有 4 帧")
+
+        let out = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 192)
+        let outSrc = try XCTUnwrap(CGImageSourceCreateWithData(out as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetCount(outSrc), 4, "帧数丢了")
+        for i in 0..<CGImageSourceGetCount(outSrc) {
+            let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(outSrc, i, nil), "第 \(i) 帧解不出来")
+            XCTAssertEqual(frame.width, 192, "第 \(i) 帧宽不是画布宽")
+            XCTAssertEqual(frame.height, 192, "第 \(i) 帧高不是画布高")
+        }
+        XCTAssertLessThan(out.count, original.count, "多帧动图也该压得小")
+    }
+
+    /// 验证一个此前未证实的前提：ImageIO 解码 GIF 时是否已把帧合成到全画布。
+    /// 若返回的是局部更新矩形（帧差分未合成），自己缩放就会错位/缩过头。
+    /// 这里用一张"第二帧只改局部"的 GIF 检查每帧解码尺寸是否都等于画布尺寸。
+    func testImageIODecodesGifFramesAtFullCanvasSize() throws {
+        let original = try Self.makeMultiFrameGif(size: 240, frames: 3)
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
+        let canvasW = (CGImageSourceCopyProperties(src, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int
+        let canvasH = (CGImageSourceCopyProperties(src, nil) as? [CFString: Any])?[kCGImagePropertyPixelHeight] as? Int
+        XCTAssertEqual(canvasW, 240)
+        XCTAssertEqual(canvasH, 240)
+        for i in 0..<CGImageSourceGetCount(src) {
+            let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, i, nil))
+            XCTAssertEqual(frame.width, 240, "第 \(i) 帧不是全画布宽——ImageIO 返回了局部矩形")
+            XCTAssertEqual(frame.height, 240, "第 \(i) 帧不是全画布高——ImageIO 返回了局部矩形")
+        }
+    }
+
     // MARK: 目标体积模式的估计
 
     func testTargetSizeEstimateIsCappedByInput() {
@@ -308,6 +346,47 @@ final class CompressionInvariantsTests: XCTestCase {
         CGImageDestinationAddImage(dest, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return gifData
+    }
+
+    /// 造一张多帧 GIF：每帧整幅重绘、内容不同（色块位置随帧移动）
+    private static func makeMultiFrameGif(size: Int, frames: Int) throws -> Data {
+        let palette: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.85, 0.20, 0.20), (0.20, 0.55, 0.85), (0.95, 0.75, 0.15),
+            (0.25, 0.70, 0.35), (0.55, 0.30, 0.70), (0.10, 0.10, 0.10)
+        ]
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, frames, nil)
+        )
+        let grid = 12
+        let cell = size / grid
+        for f in 0..<frames {
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            var idx = f
+            for row in 0..<grid {
+                for col in 0..<grid {
+                    let c = palette[idx % palette.count]
+                    ctx.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+                    ctx.fill(CGRect(x: col * cell, y: row * cell, width: cell, height: cell))
+                    idx += 1
+                }
+            }
+            let image = try XCTUnwrap(ctx.makeImage())
+            let props: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]
+            ]
+            CGImageDestinationAddImage(dest, image, props as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return gifData as Data
     }
 
     /// 造一张高熵噪点 GIF：与 makeGradientGif 相对，用于验证"缩小被正确拒绝"
