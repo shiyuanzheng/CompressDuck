@@ -291,8 +291,39 @@ final class LogicTests: XCTestCase {
         return try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
     }
 
+    /// 造一张大色块 GIF（真实动图的典型内容：LZW 能压住行程）。
+    /// 不用高熵噪声：实测噪声图缩到 80% 后插值产生新颜色、破坏行程压缩，
+    /// 重编码反而更大（480px 64989 字节 → 384px 69607 字节），
+    /// 那种素材上"缩小"本来就不该被采用。
     private func makeTestGIF(size: Int) throws -> Data {
-        let image = try makeTestFrame(size: size)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            "无法创建绘图上下文"
+        )
+        let palette: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.85, 0.20, 0.20), (0.20, 0.55, 0.85), (0.95, 0.75, 0.15),
+            (0.25, 0.70, 0.35), (0.55, 0.30, 0.70), (0.10, 0.10, 0.10)
+        ]
+        let tile = size / 12
+        var idx = 0
+        for row in 0..<12 {
+            for col in 0..<12 {
+                let c = palette[idx % palette.count]
+                ctx.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+                ctx.fill(CGRect(x: col * tile, y: row * tile, width: tile, height: tile))
+                idx += 1
+            }
+        }
+        let image = try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
         let gifData = NSMutableData()
         let dest = try XCTUnwrap(
             CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
