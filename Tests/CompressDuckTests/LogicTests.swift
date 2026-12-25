@@ -334,15 +334,19 @@ final class LogicTests: XCTestCase {
     }
 
     func testGifCompressionProducesSmallerOutput() throws {
-        // 造一张高熵 GIF：同分辨率重编码压不小，只能靠降尺寸压下去
         let original = try makeTestGIF(size: 480)
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        // 先看首遍（不缩放）的产物到底多大：原图若含重编码时丢掉的元数据块，
+        // 首遍就已经更小，缩放兜底按设计不会触发
+        let first = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: nil)
+        print("GIF-DIAG 原图 \(original.count) 首遍不缩放 \(first.count)")
+
         let out = try PhotoCompressor.compress(data: original, options: options)
         let magic = String(decoding: out.prefix(6), as: UTF8.self)
         let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
-        let detail = "原图 \(original.count) 字节 → 输出 \(out.count) 字节，魔数 \(magic)，最长边 \(outMaxDim)"
+        let detail = "原图 \(original.count) 首遍 \(first.count) → 输出 \(out.count)，最长边 \(outMaxDim)"
 
         XCTAssertTrue(magic.hasPrefix("GIF"), detail)
         // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
