@@ -367,29 +367,41 @@ final class LogicTests: XCTestCase {
     func testGifCompressionProducesSmallerOutput() throws {
         let original = try makeTestGIF(size: 480)
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
-
-        // 诊断：逐个分支的实际数值，随断言消息进入 CI 日志
-        let srcType = CGImageSourceCreateWithData(original as CFData, nil)
-            .map { CGImageSourceGetType($0) as String? ?? "nil" } ?? "src=nil"
-        let first = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: nil)
-        let firstFrame = CGImageSourceCreateWithData(first as CFData, nil)
-            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        let direct384 = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
-        let direct384Frame = CGImageSourceCreateWithData(direct384 as CFData, nil)
-            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        let srcTypeMatchesGif = srcType == UTType.gif.identifier
-
         let out = try PhotoCompressor.compress(data: original, options: options)
         let magic = String(decoding: out.prefix(6), as: UTF8.self)
         let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
-        let detail = "原图 \(original.count) 首遍 \(first.count)/\(firstFrame.map { max($0.width, $0.height) } ?? -1)px 直接384 \(direct384.count)/\(direct384Frame.map { max($0.width, $0.height) } ?? -1)px 输出 \(out.count)/\(outMaxDim)px srcType匹配=\(srcTypeMatchesGif)"
+        let detail = "原图 \(original.count) → 输出 \(out.count)，最长边 \(outMaxDim)"
 
         XCTAssertTrue(magic.hasPrefix("GIF"), detail)
         // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
         XCTAssertEqual(outMaxDim, 384, detail)
         XCTAssertLessThan(out.count, original.count, detail)
+    }
+
+    /// 钉住"缩小未必更小"这条不变量：高熵噪声图缩到 80% 后重编码反而更大
+    /// （插值引入新颜色、破坏 LZW 行程压缩）。此时必须保留原尺寸产物，
+    /// 不能为了"看起来压了"而输出一个更大的文件。
+    func testGifShrinkIsRejectedWhenItWouldGrow() throws {
+        let noise = try makeNoiseGIF(size: 480)
+        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let out = try PhotoCompressor.compress(data: noise, options: options)
+        XCTAssertLessThanOrEqual(out.count, noise.count, "缩小后更大就不该采用")
+        XCTAssertTrue(PhotoCompressor.isGif(data: out))
+    }
+
+    /// 高熵噪声 GIF：与 makeTestGIF 的色块内容相对，用于验证"缩小被正确拒绝"
+    private func makeNoiseGIF(size: Int) throws -> Data {
+        let image = try makeTestFrame(size: size)
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
+            "无法创建 GIF 编码器"
+        )
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return gifData as Data
     }
 
     // MARK: 跳过原因文案

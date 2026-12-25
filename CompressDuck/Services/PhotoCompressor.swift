@@ -187,7 +187,6 @@ enum PhotoCompressor {
     private static func compressGif(data: Data, options: CompressionOptions) throws -> Data {
         var best = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
         let floor = Int64(Double(data.count) * 0.99)
-        print("GIF-DIAG 原图 \(data.count) 首遍 \(best.count) floor \(floor) 提前返回? \(Int64(best.count) < floor)")
         if Int64(best.count) < floor { return best }
         // 以当前产物的实际尺寸为基准逐档降：首遍可能已受分辨率上限约束，
         // 拿原图尺寸算目标反而比首遍还大，白白多编一次还更费。
@@ -197,13 +196,13 @@ enum PhotoCompressor {
             let nextDim = gifShrinkMaxDim(pixelWidth: frame.width, pixelHeight: frame.height)
             guard nextDim > 0, nextDim < max(frame.width, frame.height) else { break }
             guard let candidate = try? compressAnimatedGif(data: data, maxDim: nextDim) else { break }
-            let candFrame = gifFirstFrame(of: candidate)
-            print("GIF-DIAG 档 nextDim \(nextDim) 候选 \(candidate.count) 当前最优 \(best.count) 候选尺寸 \(candFrame.map { "\($0.width)x\($0.height)" } ?? "nil")")
             if candidate.count < best.count {
                 best = candidate
                 if Int64(best.count) < floor { return best }
             } else {
-                // 再降一档也不更小（重编码的调色板噪声可能抵消缩放收益），停止
+                // 再降一档也不更小就停：高熵内容插值后颜色变多、破坏 LZW 行程压缩，
+                // 重编码的调色板开销可能抵消像素减少（实测 480px 64989 → 384px 69607），
+                // 这种情况保留原尺寸产物才是对的。
                 break
             }
         }
