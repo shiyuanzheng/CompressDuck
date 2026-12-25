@@ -336,17 +336,29 @@ final class LogicTests: XCTestCase {
     func testGifCompressionProducesSmallerOutput() throws {
         let original = try makeTestGIF(size: 480)
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
-        // 先看首遍（不缩放）的产物到底多大：原图若含重编码时丢掉的元数据块，
-        // 首遍就已经更小，缩放兜底按设计不会触发
+
+        // 诊断：逐个分支的实际数值，随断言消息进入 CI 日志
+        let srcType = CGImageSourceCreateWithData(original as CFData, nil)
+            .map { CGImageSourceGetType($0) as String? ?? "nil" } ?? "src=nil"
         let first = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: nil)
-        print("GIF-DIAG 原图 \(original.count) 首遍不缩放 \(first.count)")
+        let firstFrame = CGImageSourceCreateWithData(first as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let direct384 = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
+        let direct384Frame = CGImageSourceCreateWithData(direct384 as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let srcTypeMatchesGif = srcType == UTType.gif.identifier
 
         let out = try PhotoCompressor.compress(data: original, options: options)
         let magic = String(decoding: out.prefix(6), as: UTF8.self)
         let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
-        let detail = "原图 \(original.count) 首遍 \(first.count) → 输出 \(out.count)，最长边 \(outMaxDim)"
+        let detail = """
+        srcType=\(srcType) 期望=\(UTType.gif.identifier) 匹配=\(srcTypeMatchesGif)
+        原图 \(original.count) / 首遍(maxDim:nil) \(first.count) 尺寸 \(firstFrame.map { "\($0.width)x\($0.height)" } ?? "nil")
+        直接(maxDim:384) \(direct384.count) 尺寸 \(direct384Frame.map { "\($0.width)x\($0.height)" } ?? "nil")
+        实际输出 \(out.count) 最长边 \(outMaxDim) 魔数 \(magic)
+        """
 
         XCTAssertTrue(magic.hasPrefix("GIF"), detail)
         // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
