@@ -133,22 +133,26 @@ jobs:
         id: sim
         run: |
           set -euo pipefail
-          # 枚举所有可用的 (iOS runtime, iPhone 设备) 候选对：runtime 本身没有设备就自动出局，
-          # 不会误选到只有预览版没有设备的 internal runtime。
+          # 注意：simctl list devices --json 只带 devices 键，不带 runtimes 键；
+          # runtimes 属于另一条命令。所以 runtime 版本从 devices 的键（runtime identifier）
+          # 里推导，例如 com.apple.CoreSimulator.SimRuntime.iOS-26-0 -> 26.0。
+          # 若恰好有 runtimes 键，则顺带用它过滤掉不可用的 runtime。
+          # 直接遍历 devices 的条目，避免选中"有 runtime 但没有设备"的空组。
           # 取版本号最高的那一组，同组内优先 iPhone 16 Pro，否则取第一台。
           # 输出用 TAB 分隔三列：udid / 名称 / runtime 版本。
-          sim_line=$(xcrun simctl list devices available --json | jq -r --arg preferred "iPhone 16 Pro" '
+          sim_json=$(xcrun simctl list devices available --json)
+          echo "simctl 顶层键：$(printf '%s' "$sim_json" | jq -r 'keys | join(",")')"
+          sim_line=$(printf '%s' "$sim_json" | jq -r --arg preferred "iPhone 16 Pro" '
             . as $root
-            | ([ $root.runtimes[]
-                | select(.isAvailable)
-                | select(.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
-                | select(.identifier | test("-(internal|beta|rc|preview)$") | not)
-                | select(.version | test("^[0-9]+(\\.[0-9]+)*$"))
-                | . as $rt
-                | [ ($root.devices[$rt.identifier] // [])[]
-                    | select(.isAvailable)
-                    | select(.name | startswith("iPhone"))
-                    | {udid: .udid, name: .name, runtime: $rt.version} ] ] | flatten) as $cands
+            | (($root.runtimes // []) | map({(.identifier): .isAvailable}) | add // {}) as $rtavail
+            | ([ ($root.devices // {}) | to_entries[]
+                | select(.key | test("^com[.]apple[.]CoreSimulator[.]SimRuntime[.]iOS-[0-9]+(-[0-9]+)*$"))
+                | .key as $rtid
+                | select(if ($rtavail | has($rtid)) then $rtavail[$rtid] else true end)
+                | ($rtid | sub("^com[.]apple[.]CoreSimulator[.]SimRuntime[.]iOS-"; "") | gsub("-"; ".")) as $ver
+                | [ (.value[]? | select(.name | startswith("iPhone"))
+                    | select((.isAvailable // true) and (.availabilityError // "" == ""))
+                    | {udid: .udid, name: .name, runtime: $ver}) ] ] | flatten) as $cands
             | if ($cands | length) == 0 then ""
               else
                 ($cands | map(.runtime) | unique | sort_by(split(".") | map(tonumber)) | last) as $best
@@ -161,7 +165,9 @@ jobs:
           sim_runtime=$(printf '%s' "$sim_line" | cut -f3)
           if [ -z "$sim_id" ]; then
             echo "::error::找不到可用的 iOS 模拟器（runtime 与设备均为空）"
-            xcrun simctl list devices available || true
+            printf '%s' "$sim_json" | jq -r '(.devices // {}) | to_entries[]
+              | select(.key | test("SimRuntime[.]iOS-"))
+              | "\(.key): \([.value[].name] | join(", "))"' || true
             exit 1
           fi
           echo "Simulator: $sim_name (iOS $sim_runtime)"
