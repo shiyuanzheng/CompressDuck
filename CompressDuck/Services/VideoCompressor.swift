@@ -102,7 +102,96 @@ enum VideoCompressor {
         return nil
     }
 
-    private static func preflight(asset: AVAsset, options: CompressionOptions) async throws -> VideoPreflight {
+    /// 目标视频码率的钳位：首遍与兜底重压共用，避免两处下限各自漂移。
+    ///
+    /// 编码器需要一个能出画面的最低码率，但**这个下限绝不能高过源码率**——
+    /// 否则低码率源（低动态录屏、监控片段）会被钳到比原片更高的码率，
+    /// 产物必然更大 → 判 skip → 用户看到"有空间却压不了"。
+    /// 所以已知源码率时，下限取「常规下限」与「源码率的一半」的较小值。
+    static func clampedVideoBitrate(
+        _ desired: Double,
+        sourceVideoBitrate: Double?,
+        floor: Double = 150_000
+    ) -> Int64 {
+        let safeDesired = desired.isFinite ? desired : floor
+        var effectiveFloor = floor
+        if let src = sourceVideoBitrate, src.isFinite, src > 0 {
+            effectiveFloor = min(floor, src * 0.5)
+        }
+        // 极低码率源下 effectiveFloor 可能很小，保底 1kbps 以免编码器拿到 0
+        effectiveFloor = max(1_000, effectiveFloor)
+        return Int64(max(effectiveFloor, min(safeDesired, 120_000_000)))
+    }
+
+    /// 期望输出帧率：帧率上限与源帧率取小（上限不得把视频变快），
+    /// 没有上限时沿用源帧率。首遍与兜底重压必须用同一套帧率提示，两次产物才可比。
+    static func expectedFrameRate(fpsCap: Int?, sourceFps: Float) -> Int? {
+        if let cap = fpsCap, cap > 0 {
+            return sourceFps > 0 ? min(cap, max(1, Int(sourceFps.rounded()))) : cap
+        }
+        return sourceFps > 0 ? max(1, Int(sourceFps.rounded())) : nil
+    }
+
+    /// 源码率基准：轨道码率优先；轨道码率拿不到（容器未写码率）时，
+    /// 用文件总码率扣掉音频轨码率兜底。
+    ///
+    /// 目标码率的上限约束（`sourceBitrate × ratio`）必须建立在"真实视频码率"上：
+    /// `estimatedDataRate` 缺失（容器未写码率）或失真时约束会消失，目标码率退化成
+    /// 与源码率无关的面积模型，可能高于真实码率，编码结果反而比原文件大。
+    ///
+    /// 轨道码率可用时以它为准——它是最可信的单一来源，用文件估算做"取小"反而会因为
+    /// 音频估算误差把目标码率压得过低，造成过度压缩、画质掉档。
+    /// 兜底路径里音频要单独扣掉：音频按原样透传，用总码率会把音频算两遍。
+    static func effectiveSourceBitrate(trackRate: Double, totalFileRate: Double, audioRate: Double) -> Double {
+        let track = trackRate.isFinite && trackRate > 0 ? trackRate : 0
+        if track > 0 { return track }
+        let total = totalFileRate.isFinite && totalFileRate > 0 ? totalFileRate : 0
+        guard total > 0 else { return 0 }
+        // 音频最多按总码率的一半计：音频码率是独立估算值，估大了会把视频码率压得过低。
+        // 这个上限只保护"首遍的目标码率"不要过度压缩；真正保证压得小的是
+        // 兜底重压——它用首遍实测字节反推，不依赖这里的估算。
+        let audio = min(max(0, audioRate.isFinite ? audioRate : 0), total * 0.5)
+        return max(0, total - audio)
+    }
+
+    /// 音频轨码率（bps）。用于把文件总码率折算成视频码率——
+    /// 直接用总码率会让音频被算两遍，音频占比高的素材仍然可能压不小。
+    ///
+    /// 只用可测来源：轨道 estimatedDataRate、未压缩 PCM 的 ASBD。
+    /// 估不到就返回 0（按"音频码率未知"处理），不猜一个数——ALAC 无损音轨
+    /// 常有 700~1100 kbps，按常见 AAC 的 128 kbps 猜会严重低估，
+    /// 反而让兜底重压把音频算进视频预算、依旧压不小。
+    static func estimateAudioBitrate(asset: AVAsset) async -> Double {
+        let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        guard let track = tracks.first else { return 0 }
+        let est = Double((try? await track.load(.estimatedDataRate)) ?? 0)
+        if est.isFinite, est > 0 { return est }
+        let descs = (try? await track.load(.formatDescriptions)) ?? []
+        // 只有未压缩 PCM 能用 ASBD 估：压缩格式（AAC/ALAC）的 ASBD 描述的是
+        // 解码后的 PCM，会把音频码率严重高估
+        var asbdRate = 0.0
+        for desc in descs where CMFormatDescriptionGetMediaSubType(desc) == kAudioFormatLinearPCM {
+            guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else { continue }
+            let bits = asbd.mBitsPerChannel > 0 ? Double(asbd.mBitsPerChannel) : 16
+            asbdRate = max(asbdRate, asbd.mSampleRate * Double(asbd.mChannelsPerFrame) * bits)
+        }
+        return asbdRate
+    }
+
+    /// 读取源视频的音频码率与帧率，供兜底重压对齐参数
+    static func inspectSource(ofFileAt url: URL) async -> (audioBitrate: Double, frameRate: Float) {
+        let asset = AVAsset(url: url)
+        let audioBitrate = await estimateAudioBitrate(asset: asset)
+        let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+        var frameRate: Float = 0
+        if let track = tracks.first {
+            let raw = (try? await track.load(.nominalFrameRate)) ?? 0
+            frameRate = (raw.isFinite && raw > 0) ? raw : 0
+        }
+        return (audioBitrate, frameRate)
+    }
+
+    private static func preflight(asset: AVAsset, options: CompressionOptions, inputURL: URL) async throws -> VideoPreflight {
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw CompressionError.encodeFailed
         }
@@ -115,7 +204,14 @@ enum VideoCompressor {
         let naturalSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
         let estRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
-        let sourceBitrate = (estRate.isFinite && estRate > 0) ? estRate : 0
+        let trackRate = (estRate.isFinite && estRate > 0) ? estRate : 0
+        // 实际输入文件的总码率（含音轨与容器开销）。estimatedDataRate 缺失时，
+        // 只靠它做上限约束会让目标码率退化成纯面积模型，可能高于源码率 →
+        // 产物比原文件还大 → 被上层判成"已是最优"，用户表现为"有空间却压不了"。
+        let fileBytes = FileManager.default.fileSize(at: inputURL)
+        let totalRate = durationSeconds > 0 ? Double(fileBytes) * 8.0 / durationSeconds : 0
+        let audioRate = await estimateAudioBitrate(asset: asset)
+        let sourceBitrate = effectiveSourceBitrate(trackRate: trackRate, totalFileRate: totalRate, audioRate: audioRate)
         let rawFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
         let sourceFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
         let formatDescs = (try? await videoTrack.load(.formatDescriptions)) ?? []
@@ -154,14 +250,9 @@ enum VideoCompressor {
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> Output {
         let asset = AVAsset(url: inputURL)
-        let info = try await preflight(asset: asset, options: options)
+        let info = try await preflight(asset: asset, options: options, inputURL: inputURL)
         let codec: AVVideoCodecType = options.format == .hevc ? .hevc : .h264
-        let expectedFps: Int? = {
-            if let cap = options.fps.value {
-                return info.sourceFps > 0 ? min(cap, max(1, Int(info.sourceFps.rounded()))) : cap
-            }
-            return info.sourceFps > 0 ? max(1, Int(info.sourceFps.rounded())) : nil
-        }()
+        let expectedFps = VideoCompressor.expectedFrameRate(fpsCap: options.fps.value, sourceFps: info.sourceFps)
 
         // 单遍直达路由：只有"高码率 + 显著降分辨率"才走系统 preset，其余直接进自定义管线
         let displaySize = info.naturalSize.applying(info.transform)
@@ -183,7 +274,7 @@ enum VideoCompressor {
                onProgress: onProgress
            ) {
             let inBytes = FileManager.default.fileSize(at: inputURL)
-            let floor = Int64(Double(inBytes) * 0.99)
+            let floor = CompressionOptions.skipFloor(inputBytes: inBytes)
             if inBytes == 0 || presetOut.bytes < floor {
                 presetOut.durationSeconds = info.durationSeconds
                 return presetOut
@@ -372,7 +463,9 @@ enum VideoCompressor {
         }
     }
 
-    private static func isAudioPassthroughSafe(_ subtype: FourCharCode) -> Bool {
+    /// 音轨能否原样搬运（不重编码）进 .mov：AAC / ALAC / PCM 可直接透传，
+    /// 其余格式必须重编码成 AAC，否则只能在产物里丢掉音轨。
+    static func isAudioPassthroughSafe(_ subtype: FourCharCode) -> Bool {
         subtype == kAudioFormatMPEG4AAC
             || subtype == kAudioFormatAppleLossless
             || subtype == kAudioFormatLinearPCM

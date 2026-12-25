@@ -415,7 +415,7 @@ struct RecordRow: View {
                 }
             }
         case .skipped:
-            Text("已是最优，未改动")
+            Text(record.errorText ?? "压缩后没能再变小，保持原样")
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
         case .failed:
@@ -447,7 +447,7 @@ struct RecordRow: View {
                 TagBadge("完成", .secondary)
             }
         case .skipped:
-            TagBadge("已是最优", Duck.muted)
+            TagBadge(record.errorText?.contains("实况") == true ? "已跳过" : "未改动", Duck.muted)
         case .failed:
             TagBadge("失败", Duck.red)
         case .pending:

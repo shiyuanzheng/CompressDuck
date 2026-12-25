@@ -172,6 +172,15 @@ struct CompressionOptions {
 }
 
 extension CompressionOptions {
+    /// "压不小就不动它"的判定比例：产物字节数 ≥ 原片 × 该比例即视为没压小，保持原样。
+    /// 全局唯一真源——照片、视频、导出 preset 三条路径共用同一门槛，避免各自漂移。
+    static let skipFloorRatio: Double = 0.99
+
+    /// 判定"确实压小了"的字节门槛
+    static func skipFloor(inputBytes: Int64) -> Int64 {
+        Int64(Double(inputBytes) * skipFloorRatio)
+    }
+
     /// 视频是否需要走自定义管线（导出会话不支持：目标体积 / 移除音轨 / 帧率上限，
     /// 以及 HEVC 的 1080p 以下档位——HEVC 导出 preset 最小只到 1920x1080）
     var needsCustomPipeline: Bool {
@@ -224,7 +233,7 @@ extension CompressionOptions {
             let sourceCap = src * sourceBitrateRatio
             desired = min(desired, sourceCap)
         }
-        return Int64(max(150_000, min(desired, 120_000_000)))
+        return VideoCompressor.clampedVideoBitrate(desired, sourceVideoBitrate: sourceBitrate)
     }
 
     /// 目标 bpp（每像素比特数）：让高/均衡/极限三档在同一分辨率下也有明确区分

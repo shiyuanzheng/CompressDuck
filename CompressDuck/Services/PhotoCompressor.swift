@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -21,7 +22,7 @@ enum PhotoCompressor {
             }
             let srcType = CGImageSourceGetType(src) as String?
             if srcType == UTType.gif.identifier {
-                return try compressAnimatedGif(data: data, options: options)
+                return try compressGif(data: data, options: options)
             }
 
             let targetUTI: CFString = (options.format == .hevc && supportsHEIC)
@@ -29,7 +30,7 @@ enum PhotoCompressor {
                 : (UTType.jpeg.identifier as CFString)
 
             let baseQuality = effectiveQuality(options)
-            let floor = Int64(Double(data.count) * 0.99)
+            let floor = CompressionOptions.skipFloor(inputBytes: Int64(data.count))
             let maxDim = options.cap.photoMaxDim
             let isSameFormat = (srcType != nil && srcType == (targetUTI as String))
 
@@ -180,7 +181,75 @@ enum PhotoCompressor {
     }
 
     /// 动图 GIF：逐帧缩放重编码（保留每帧延迟与循环次数）
-    static func compressAnimatedGif(data: Data, options: CompressionOptions) throws -> Data {
+    ///
+    /// GIF 编码器没有质量参数，同分辨率重编码的产物常常 ≈ 原文件，会被上层判成"未改动"。
+    /// 这里在压不小的时候逐档降尺寸重试，直到产物真的比原文件小，或再怎么降都压不动为止。
+    private static func compressGif(data: Data, options: CompressionOptions) throws -> Data {
+        var best = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
+        let floor = CompressionOptions.skipFloor(inputBytes: Int64(data.count))
+        if Int64(best.count) < floor { return best }
+        // 以当前产物的实际尺寸为基准逐档降：首遍可能已受分辨率上限约束，
+        // 拿原图尺寸算目标反而比首遍还大，白白多编一次还更费。
+        // 最多降 3 档，避免在"怎么降都压不动"的素材上反复编码。
+        for _ in 0..<3 {
+            guard let frame = gifFirstFrame(of: best) else { break }
+            let nextDim = gifShrinkMaxDim(pixelWidth: frame.width, pixelHeight: frame.height)
+            guard nextDim > 0, nextDim < max(frame.width, frame.height) else { break }
+            guard let candidate = try? compressAnimatedGif(data: data, maxDim: nextDim) else { break }
+            if candidate.count < best.count {
+                best = candidate
+                if Int64(best.count) < floor { return best }
+            } else {
+                // 再降一档也不更小就停：高熵内容插值后颜色变多、破坏 LZW 行程压缩，
+                // 重编码的调色板开销可能抵消像素减少（实测 480px 64989 → 384px 69607），
+                // 这种情况保留原尺寸产物才是对的。
+                break
+            }
+        }
+        return best
+    }
+
+    /// GIF 缩放兜底的最长边上限：原图最长边的 80%（不低于 240）
+    static func gifShrinkMaxDim(pixelWidth: Int, pixelHeight: Int) -> Int {
+        let longest = max(pixelWidth, pixelHeight)
+        guard longest > 0 else { return 0 }
+        return max(240, Int(Double(longest) * 0.8))
+    }
+
+    /// 把帧按最长边缩到不超过 maxDim。
+    ///
+    /// 自己缩放而不是用 ImageIO 的缩略图 API：后者对 GIF 不保证真的缩小，
+    /// 可能原样返回整帧，"降一档尺寸"这层兜底就会静默失效（动图永远压不动）。
+    /// 返回 nil 表示无法缩放，调用方应保留原帧。
+    static func scaledFrame(_ image: CGImage, maxDim: Int) -> CGImage? {
+        let longest = max(image.width, image.height)
+        guard maxDim > 0, longest > maxDim else { return image }
+        let scale = Double(maxDim) / Double(longest)
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
+        // GIF 输出是 8 位索引色，统一转到设备 RGB 空间作画，避免调色板空间建不出上下文
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+
+    /// GIF 的首帧图像：从解码结果取宽高，属性字典里的 PixelWidth/PixelHeight 并不总是有值
+    private static func gifFirstFrame(of data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(src) > 0 else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+    }
+
+    static func compressAnimatedGif(data: Data, maxDim: Int?) throws -> Data {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw CompressionError.noData
         }
@@ -203,25 +272,19 @@ enum PhotoCompressor {
             CGImageDestinationSetProperties(dest, destProps as CFDictionary)
         }
 
-        var thumbOpts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCache: false
-        ]
-        if let maxDim = options.cap.photoMaxDim {
-            thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = maxDim
-        }
-
         var addedFrames = 0
         for index in 0..<frameCount {
             autoreleasepool {
-                let frame: CGImage?
-                if options.cap.photoMaxDim != nil {
-                    frame = CGImageSourceCreateThumbnailAtIndex(src, index, thumbOpts as CFDictionary)
+                guard let raw = CGImageSourceCreateImageAtIndex(
+                    src, index, [kCGImageSourceShouldCache: false] as CFDictionary
+                ) else { return }
+                // 缩放自己算（ImageIO 的缩略图 API 对 GIF 不保证真的缩小，可能原样返回整帧）
+                let frame: CGImage
+                if let maxDim, let scaled = scaledFrame(raw, maxDim: maxDim) {
+                    frame = scaled
                 } else {
-                    frame = CGImageSourceCreateImageAtIndex(src, index, [kCGImageSourceShouldCache: false] as CFDictionary)
+                    frame = raw
                 }
-                guard let frame else { return }
                 var delay = 0.1
                 if let props = CGImageSourceCopyPropertiesAtIndex(src, index, nil) as? [CFString: Any],
                    let gifInfo = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {

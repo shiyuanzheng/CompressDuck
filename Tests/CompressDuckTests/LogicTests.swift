@@ -1,5 +1,7 @@
 import XCTest
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 @testable import CompressDuck
 
 final class LogicTests: XCTestCase {
@@ -203,6 +205,195 @@ final class LogicTests: XCTestCase {
         let bLow = low.videoBitrate(durationSeconds: 60, outputWidth: 1920, outputHeight: 1080, sourceBitrate: 20_000_000, sourceFps: 30)
         XCTAssertGreaterThan(bHigh, bMed)
         XCTAssertGreaterThan(bMed, bLow)
+    }
+
+    // MARK: 源码率兜底（"有空间却压不了"的根因修复）
+
+    func testEffectiveSourceBitrateFallsBackToFileRate() {
+        // 轨道码率可用时以它为准（保持原有行为，避免文件估算误差把目标码率压得过低）
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, totalFileRate: 8_000_000, audioRate: 128_000), 7_500_000)
+        // estimatedDataRate 缺失（容器没写码率）时，用文件总码率扣掉音频兜底
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 1_200_000, audioRate: 128_000), 1_072_000)
+        // 音频估算失真时最多按总码率的一半计，避免把视频码率压得过低（过度压缩）
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 1_000_000, audioRate: 900_000), 500_000)
+        // 总码率也拿不到时返回 0，调用方按"无约束"处理
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 0, audioRate: 0), 0)
+        // 非法值按缺失处理
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, totalFileRate: 1_000_000, audioRate: 0), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, totalFileRate: 1_000_000, audioRate: 0), 1_000_000)
+    }
+
+    func testTargetBitrateStaysBelowSourceWhenTrackRateMissing() {
+        // 场景：低码率源（容器未写码率 → estimatedDataRate = 0），默认参数
+        let fileBytes: Int64 = 3_000_000
+        let duration = 20.0
+        let totalRate = Double(fileBytes) * 8.0 / duration      // 总码率 1.2 Mbps
+        let audioRate = 128_000.0
+        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: totalRate, audioRate: audioRate)
+        XCTAssertEqual(source, 1_072_000)
+
+        let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let bitrate = opts.videoBitrate(
+            durationSeconds: duration,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            sourceBitrate: source,
+            sourceFps: 30
+        )
+        // 目标码率必须明显低于源码率，否则编码产物会比原片大 → 被判"已是最优"
+        XCTAssertLessThan(Double(bitrate), source)
+        XCTAssertLessThan(Double(bitrate), source * 0.6)
+
+        // 反证：没有文件码率兜底时退化成纯面积模型，目标码率反而高于源码率
+        let areaOnly = opts.videoBitrate(
+            durationSeconds: duration,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            sourceBitrate: nil,
+            sourceFps: 30
+        )
+        XCTAssertGreaterThan(Double(areaOnly), source)
+    }
+
+    // MARK: GIF 缩放兜底
+
+    /// 造一张高熵测试帧（GIF 同尺寸重编码压不小的那种内容）
+    private func makeTestFrame(size: Int) throws -> CGImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            "无法创建绘图上下文"
+        )
+        var seed: UInt64 = 0x2545_F491_4F6C_DD1D
+        for _ in 0..<4000 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            ctx.setFillColor(
+                red: CGFloat((seed >> 33) % 256) / 255.0,
+                green: CGFloat((seed >> 41) % 256) / 255.0,
+                blue: CGFloat((seed >> 49) % 256) / 255.0,
+                alpha: 1
+            )
+            ctx.fill(CGRect(
+                x: CGFloat((seed >> 17) % UInt64(size)),
+                y: CGFloat((seed >> 23) % UInt64(size)),
+                width: 12,
+                height: 12
+            ))
+        }
+        return try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
+    }
+
+    /// 造一张大色块 GIF（真实动图的典型内容：LZW 能压住行程）。
+    /// 不用高熵噪声：实测噪声图缩到 80% 后插值产生新颜色、破坏行程压缩，
+    /// 重编码反而更大（480px 64989 字节 → 384px 69607 字节），
+    /// 那种素材上"缩小"本来就不该被采用。
+    private func makeTestGIF(size: Int) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            "无法创建绘图上下文"
+        )
+        let palette: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.85, 0.20, 0.20), (0.20, 0.55, 0.85), (0.95, 0.75, 0.15),
+            (0.25, 0.70, 0.35), (0.55, 0.30, 0.70), (0.10, 0.10, 0.10)
+        ]
+        let tile = size / 12
+        var idx = 0
+        for row in 0..<12 {
+            for col in 0..<12 {
+                let c = palette[idx % palette.count]
+                ctx.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+                ctx.fill(CGRect(x: col * tile, y: row * tile, width: tile, height: tile))
+                idx += 1
+            }
+        }
+        let image = try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
+            "无法创建 GIF 编码器"
+        )
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return gifData as Data
+    }
+
+    /// 钉住根因：缩放必须自己算，不能靠 ImageIO 的缩略图 API（对 GIF 可能原样返回整帧）
+    func testScaledFrameActuallyShrinks() throws {
+        let frame = try makeTestFrame(size: 480)
+        let scaled = try XCTUnwrap(PhotoCompressor.scaledFrame(frame, maxDim: 384), "缩放失败")
+        XCTAssertEqual(max(scaled.width, scaled.height), 384)
+        // 不放大：目标尺寸不小于原图时原样返回
+        let unchanged = try XCTUnwrap(PhotoCompressor.scaledFrame(frame, maxDim: 480))
+        XCTAssertEqual(max(unchanged.width, unchanged.height), 480)
+        // 非方形按比例
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 800,
+            height: 400,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let wide = try XCTUnwrap(ctx.makeImage())
+        let scaledWide = try XCTUnwrap(PhotoCompressor.scaledFrame(wide, maxDim: 400))
+        XCTAssertEqual(scaledWide.width, 400)
+        XCTAssertEqual(scaledWide.height, 200)
+    }
+
+    func testGifShrinkMaxDim() {
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 800, pixelHeight: 600), 640)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 100, pixelHeight: 100), 240)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 0, pixelHeight: 0), 0)
+    }
+
+    func testGifCompressionProducesSmallerOutput() throws {
+        let original = try makeTestGIF(size: 480)
+        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let out = try PhotoCompressor.compress(data: original, options: options)
+        let magic = String(decoding: out.prefix(6), as: UTF8.self)
+        let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
+        let detail = "原图 \(original.count) → 输出 \(out.count)，最长边 \(outMaxDim)"
+
+        XCTAssertTrue(magic.hasPrefix("GIF"), detail)
+        // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
+        XCTAssertEqual(outMaxDim, 384, detail)
+        XCTAssertLessThan(out.count, original.count, detail)
+    }
+
+    // MARK: 跳过原因文案
+
+    func testSkipReasonExplainsActualRatio() {
+        // 产物比原片大
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 1200).contains("还大 20%"))
+        // 产物略小于原片（skip 判定覆盖 0.99~1.0 这一段，是最常见的场景）
+        let marginal = Fmt.skipReason(inputBytes: 1000, outputBytes: 995)
+        XCTAssertTrue(marginal.contains("小 1%"), marginal)
+        XCTAssertFalse(marginal.contains("0%"), marginal)
+        // 完全没变小：不能出现"0%"
+        let flat = Fmt.skipReason(inputBytes: 1000, outputBytes: 1000)
+        XCTAssertFalse(flat.contains("0%"), flat)
+        // 尺寸缺失
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 0, outputBytes: 0).contains("保持原样"))
     }
 
     // MARK: 图片输出魔数扩展名识别
