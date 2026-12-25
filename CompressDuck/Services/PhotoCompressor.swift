@@ -181,19 +181,31 @@ enum PhotoCompressor {
 
     /// 动图 GIF：逐帧缩放重编码（保留每帧延迟与循环次数）
     ///
-    /// GIF 编码器没有质量参数，同分辨率重编码的产物必然 ≈ 原文件，
-    /// 会被上层判成"已是最优"。这里在压不小的时候主动降一档尺寸再试一次，
-    /// 避免动图完全压不动。
+    /// GIF 编码器没有质量参数，同分辨率重编码的产物常常 ≈ 原文件，会被上层判成"已是最优"。
+    /// 这里在压不小的时候主动降一档尺寸再试一次，避免动图完全压不动。
     private static func compressGif(data: Data, options: CompressionOptions) throws -> Data {
         let first = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
         let floor = Int64(Double(data.count) * 0.99)
-        if Int64(first.count) < floor { return first }
-        // 以首遍产物的实际尺寸为基准再降一档：首遍可能已受分辨率上限约束，
+        // 已经明显压小了就直接用
+        if Int64(first.count) < floor {
+            DuckLog.compress.info("GIF 诊断: 首遍 \(first.count) < floor \(floor)（原 \(data.count)），直接返回")
+            return first
+        }
+        // 否则以首遍产物的实际尺寸为基准再降一档：首遍可能已受分辨率上限约束，
         // 拿原图尺寸算目标反而比首遍还大，白白多编一次还更费
-        guard let firstFrame = gifFirstFrame(of: first) else { return first }
+        guard let firstFrame = gifFirstFrame(of: first) else {
+            DuckLog.compress.info("GIF 诊断: 首遍 \(first.count) 原 \(data.count)，首帧解码失败，返回首遍")
+            return first
+        }
         let shrinkDim = gifShrinkMaxDim(pixelWidth: firstFrame.width, pixelHeight: firstFrame.height)
-        guard shrinkDim > 0, shrinkDim < max(firstFrame.width, firstFrame.height) else { return first }
+        DuckLog.compress.info("GIF 诊断: 首遍 \(first.count) 原 \(data.count) floor \(floor) 首帧 \(firstFrame.width)x\(firstFrame.height) 缩放上限 \(shrinkDim)")
+        guard shrinkDim > 0, shrinkDim < max(firstFrame.width, firstFrame.height) else {
+            DuckLog.compress.info("GIF 诊断: 缩放上限 \(shrinkDim) 不满足条件，返回首遍")
+            return first
+        }
         let second = try compressAnimatedGif(data: data, maxDim: shrinkDim)
+        DuckLog.compress.info("GIF 诊断: 二遍 \(second.count) vs 首遍 \(first.count)")
+        // 缩小版更小就用缩小版，否则保留首遍产物（绝不返回原始未压缩数据）
         return second.count < first.count ? second : first
     }
 
