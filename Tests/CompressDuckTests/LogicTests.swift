@@ -210,16 +210,17 @@ final class LogicTests: XCTestCase {
     // MARK: 源码率兜底（"有空间却压不了"的根因修复）
 
     func testEffectiveSourceBitrateFallsBackToFileRate() {
-        // estimatedDataRate 缺失（容器没写码率）时，用文件视频码率兜底
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: 1_200_000), 1_200_000)
-        // 两者都有时取小，防止 estimatedDataRate 失真把目标码率顶高
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 20_000_000, videoRate: 8_000_000), 8_000_000)
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, videoRate: 8_000_000), 7_500_000)
-        // 都取不到时返回 0，调用方按"无约束"处理
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: 0), 0)
+        // 轨道码率可用时以它为准（保持原有行为，避免文件估算误差把目标码率压得过低）
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, totalFileRate: 8_000_000, audioRate: 128_000), 7_500_000)
+        // estimatedDataRate 缺失（容器没写码率）时，用文件总码率扣掉音频兜底
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 1_200_000, audioRate: 128_000), 1_072_000)
+        // 音频估算失真时最多按总码率的一半计，避免把视频码率压得过低（过度压缩）
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 1_000_000, audioRate: 900_000), 500_000)
+        // 总码率也拿不到时返回 0，调用方按"无约束"处理
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: 0, audioRate: 0), 0)
         // 非法值按缺失处理
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, videoRate: 1_000_000), 1_000_000)
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, videoRate: 1_000_000), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, totalFileRate: 1_000_000, audioRate: 0), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, totalFileRate: 1_000_000, audioRate: 0), 1_000_000)
     }
 
     func testTargetBitrateStaysBelowSourceWhenTrackRateMissing() {
@@ -228,9 +229,8 @@ final class LogicTests: XCTestCase {
         let duration = 20.0
         let totalRate = Double(fileBytes) * 8.0 / duration      // 总码率 1.2 Mbps
         let audioRate = 128_000.0
-        let videoRate = totalRate - audioRate                    // 视频码率 1.072 Mbps
-        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: videoRate)
-        XCTAssertEqual(source, videoRate)
+        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, totalFileRate: totalRate, audioRate: audioRate)
+        XCTAssertEqual(source, 1_072_000)
 
         let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         let bitrate = opts.videoBitrate(

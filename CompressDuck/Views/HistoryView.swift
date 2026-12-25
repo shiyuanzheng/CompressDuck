@@ -415,7 +415,7 @@ struct RecordRow: View {
                 }
             }
         case .skipped:
-            Text(record.errorText ?? "已是最优，未改动")
+            Text(record.errorText ?? "压缩后没能再变小，保持原样")
                 .font(.caption)
                 .foregroundStyle(Duck.muted)
         case .failed:

@@ -42,10 +42,11 @@ struct QueueView: View {
                         // 逐条给出原因：只留一句笼统的"未改动"，用户分不清
                         // "本来就很小"和"压出来反而更大"
                         ForEach(skippedJobs.prefix(3)) { job in
-                            Text(job.record.errorText ?? "已是最优，未改动")
+                            Text("\(job.record.filename)：\(job.record.errorText ?? "压缩后没能再变小")")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Duck.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(2)
                         }
                         if skippedJobs.count > 3 {
                             Text("还有 \(skippedJobs.count - 3) 个同类文件")
@@ -336,7 +337,7 @@ extension JobRow {
                     Text("\(Fmt.bytes(job.record.inputBytes)) → \(Fmt.bytes(job.outputBytes)) · 省 \(Fmt.percent(savedRatio))")
                 }
             case .skipped:
-                Text(job.record.errorText ?? "已是最优，未改动")
+                Text(job.record.errorText ?? "压缩后没能再变小，保持原样")
             case .failed:
                 Text(job.record.errorText ?? "失败")
                     .foregroundStyle(Duck.red)

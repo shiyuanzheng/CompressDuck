@@ -102,18 +102,24 @@ enum VideoCompressor {
         return nil
     }
 
-    /// 源码率基准：轨道码率与文件视频码率取较小值。
+    /// 源码率基准：轨道码率优先；轨道码率拿不到（容器未写码率）时，
+    /// 用文件总码率扣掉音频轨码率兜底。
     ///
     /// 目标码率的上限约束（`sourceBitrate × ratio`）必须建立在"真实视频码率"上：
     /// `estimatedDataRate` 缺失（容器未写码率）或失真时约束会消失，目标码率退化成
     /// 与源码率无关的面积模型，可能高于真实码率，编码结果反而比原文件大。
-    /// 文件码率始终可算（总码率扣掉音频即视频码率），两者取小即可保证
-    /// 目标码率低于实际视频码率，产物必然更小。
-    static func effectiveSourceBitrate(trackRate: Double, videoRate: Double) -> Double {
+    ///
+    /// 轨道码率可用时以它为准——它是最可信的单一来源，用文件估算做"取小"反而会因为
+    /// 音频估算误差把目标码率压得过低，造成过度压缩、画质掉档。
+    /// 兜底路径里音频要单独扣掉：音频按原样透传，用总码率会把音频算两遍。
+    static func effectiveSourceBitrate(trackRate: Double, totalFileRate: Double, audioRate: Double) -> Double {
         let track = trackRate.isFinite && trackRate > 0 ? trackRate : 0
-        let file = videoRate.isFinite && videoRate > 0 ? videoRate : 0
-        if track > 0 && file > 0 { return min(track, file) }
-        return max(track, file)
+        if track > 0 { return track }
+        let total = totalFileRate.isFinite && totalFileRate > 0 ? totalFileRate : 0
+        guard total > 0 else { return 0 }
+        // 音频最多按总码率的一半计：音频码率是独立估算值，估大了会把视频码率压得过低
+        let audio = min(max(0, audioRate.isFinite ? audioRate : 0), total * 0.5)
+        return max(0, total - audio)
     }
 
     /// 音频轨码率（bps）。用于把文件总码率折算成视频码率——
@@ -124,23 +130,17 @@ enum VideoCompressor {
         let est = Double((try? await track.load(.estimatedDataRate)) ?? 0)
         if est.isFinite, est > 0 { return est }
         let descs = (try? await track.load(.formatDescriptions)) ?? []
-        var rate = 0.0
-        for desc in descs {
-            if let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
-               let bps = ext[kCMFormatDescriptionExtension_BitRate] as? NSNumber {
-                rate = max(rate, bps.doubleValue)
-            }
-        }
-        if rate > 0 { return rate }
-        // 兜底：只有未压缩 PCM 能用 ASBD 估——压缩格式（AAC/ALAC）的 ASBD 描述的是
-        // 解码后的 PCM，会把音频码率严重高估，反而把视频码率算成 0
+        // 未压缩 PCM：ASBD 直接给出真实码率
         var asbdRate = 0.0
         for desc in descs where CMFormatDescriptionGetMediaSubType(desc) == kAudioFormatLinearPCM {
             guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else { continue }
             let bits = asbd.mBitsPerChannel > 0 ? Double(asbd.mBitsPerChannel) : 16
             asbdRate = max(asbdRate, asbd.mSampleRate * Double(asbd.mChannelsPerFrame) * bits)
         }
-        return asbdRate
+        if asbdRate > 0 { return asbdRate }
+        // 压缩格式（AAC/ALAC）的 format description 扩展里没有码率字段，
+        // 按常见 AAC 码率保守估计
+        return 128_000
     }
 
     /// 读取源视频的音频码率与帧率，供兜底重压对齐参数
@@ -170,16 +170,13 @@ enum VideoCompressor {
         let transform = try await videoTrack.load(.preferredTransform)
         let estRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
         let trackRate = (estRate.isFinite && estRate > 0) ? estRate : 0
-        // 实际输入文件的总码率（含音轨与容器开销）。estimatedDataRate 缺失或失真时，
+        // 实际输入文件的总码率（含音轨与容器开销）。estimatedDataRate 缺失时，
         // 只靠它做上限约束会让目标码率退化成纯面积模型，可能高于源码率 →
         // 产物比原文件还大 → 被上层判成"已是最优"，用户表现为"有空间却压不了"。
-        // 总码率里含音频，扣掉音频轨码率后才是视频码率（否则音频被算两遍，
-        // 音频占比高的素材依旧压不小）。
         let fileBytes = FileManager.default.fileSize(at: inputURL)
         let totalRate = durationSeconds > 0 ? Double(fileBytes) * 8.0 / durationSeconds : 0
         let audioRate = await estimateAudioBitrate(asset: asset)
-        let videoFileRate = max(0, totalRate - audioRate)
-        let sourceBitrate = effectiveSourceBitrate(trackRate: trackRate, videoRate: videoFileRate)
+        let sourceBitrate = effectiveSourceBitrate(trackRate: trackRate, totalFileRate: totalRate, audioRate: audioRate)
         let rawFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
         let sourceFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
         let formatDescs = (try? await videoTrack.load(.formatDescriptions)) ?? []

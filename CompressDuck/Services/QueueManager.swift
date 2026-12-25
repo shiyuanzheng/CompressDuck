@@ -685,7 +685,8 @@ final class QueueManager {
         // 若把音频也算进目标码率，音频会被算两遍，产物仍可能不比原片小
         let source = await VideoCompressor.inspectSource(ofFileAt: inputURL)
         let totalBps = Double(record.inputBytes) * 8.0 / duration
-        let videoRate = max(0, totalBps - source.audioBitrate)
+        let audioRate = min(max(0, source.audioBitrate), totalBps * 0.5)
+        let videoRate = max(0, totalBps - audioRate)
         let clamped = Int64(min(max(120_000, videoRate * 0.85), 120_000_000))
         // 与首遍保持同一套帧率提示，第二次编码才和第一次可比
         let expectedFps: Int? = {
