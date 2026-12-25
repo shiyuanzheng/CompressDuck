@@ -49,10 +49,11 @@ enum Fmt {
     static func skipReason(inputBytes: Int64, outputBytes: Int64) -> String {
         guard inputBytes > 0, outputBytes > 0 else { return "已保持原样，未改动" }
         let ratio = Double(outputBytes) / Double(inputBytes)
+        let pct = Int((abs(1 - ratio) * 100).rounded())
         if ratio >= 1 {
-            return "压缩后比原片还大 \(Int(((ratio - 1) * 100).rounded()))%，已保持原样"
+            return pct <= 0 ? "压缩后没比原片小，已保持原样" : "压缩后比原片还大 \(pct)%，已保持原样"
         }
-        return "压缩后只比原片小 \(Int(((1 - ratio) * 100).rounded()))%，已保持原样"
+        return pct <= 0 ? "压缩后几乎没变小，已保持原样" : "压缩后只比原片小 \(pct)%，已保持原样"
     }
 
     static func dateTime(_ d: Date) -> String {

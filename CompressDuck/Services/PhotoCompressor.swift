@@ -188,8 +188,11 @@ enum PhotoCompressor {
         let first = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
         let floor = Int64(Double(data.count) * 0.99)
         if Int64(first.count) < floor { return first }
-        let shrinkDim = gifShrinkMaxDim(data: data)
-        guard shrinkDim > 0 else { return first }
+        // 以首遍产物的实际尺寸为基准再降一档：首遍可能已受分辨率上限约束，
+        // 拿原图尺寸算目标反而比首遍还大，白白多编一次还更费
+        guard let firstFrame = gifFirstFrame(of: first) else { return first }
+        let shrinkDim = gifShrinkMaxDim(pixelWidth: firstFrame.width, pixelHeight: firstFrame.height)
+        guard shrinkDim > 0, shrinkDim < max(firstFrame.width, firstFrame.height) else { return first }
         let second = try compressAnimatedGif(data: data, maxDim: shrinkDim)
         return second.count < first.count ? second : first
     }
@@ -201,12 +204,11 @@ enum PhotoCompressor {
         return max(240, Int(Double(longest) * 0.8))
     }
 
-    private static func gifShrinkMaxDim(data: Data) -> Int {
+    /// GIF 的首帧图像：从解码结果取宽高，属性字典里的 PixelWidth/PixelHeight 并不总是有值
+    private static func gifFirstFrame(of data: Data) -> CGImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return 0 }
-        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-        return gifShrinkMaxDim(pixelWidth: w, pixelHeight: h)
+              CGImageSourceGetCount(src) > 0 else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
     static func compressAnimatedGif(data: Data, maxDim: Int?) throws -> Data {

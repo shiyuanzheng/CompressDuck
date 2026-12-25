@@ -618,31 +618,41 @@ final class QueueManager {
         }
 
         // 未指定目标体积时，产物必须比原文件小。首遍压不小（目标码率模型偏差、
-        // 源本身高效等）就按实际平均码率下调到 85% 再压一次——
+        // 源本身高效等）就按实际视频码率下调到 85% 再压一次——
         // 这条兜底只在"原本会白跑一趟"的场景触发，正常路径不增加耗时。
         let floor = Int64(Double(record.inputBytes) * 0.99)
         if options.targetVideoBytes == nil, record.inputBytes > 0, out.bytes >= floor {
-            let retry = try await retryVideoSmaller(
-                index: index,
-                inputURL: inputURL,
-                options: options,
-                previous: out,
-                shouldCancel: shouldCancel,
-                onProgress: onProgress
-            )
-            if let retry {
-                if retry.bytes < floor {
-                    try? FileManager.default.removeItem(at: out.url)
-                    out = retry
-                } else {
-                    try? FileManager.default.removeItem(at: retry.url)
+            do {
+                let retry = try await retryVideoSmaller(
+                    index: index,
+                    inputURL: inputURL,
+                    options: options,
+                    previous: out,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                if let retry {
+                    if retry.bytes < floor {
+                        try? FileManager.default.removeItem(at: out.url)
+                        out = retry
+                    } else {
+                        try? FileManager.default.removeItem(at: retry.url)
+                    }
                 }
+            } catch {
+                // 取消或致命错误：首遍产物不能留在临时目录
+                try? FileManager.default.removeItem(at: out.url)
+                throw error
             }
         }
 
         if record.inputBytes > 0 && out.bytes >= floor {
             record.statusRaw = JobStatus.skipped.rawValue
-            record.errorText = Fmt.skipReason(inputBytes: record.inputBytes, outputBytes: out.bytes)
+            if let target = options.targetVideoBytes, target >= record.inputBytes {
+                record.errorText = "目标体积比原片还大，已保持原样"
+            } else {
+                record.errorText = Fmt.skipReason(inputBytes: record.inputBytes, outputBytes: out.bytes)
+            }
             record.finishedAt = Date()
             jobs[index].phase = .skipped
             try? FileManager.default.removeItem(at: out.url)
@@ -657,7 +667,7 @@ final class QueueManager {
         return false
     }
 
-    /// 兜底重压：首遍产物不比原文件小时，把目标码率压到原片平均码率的 85% 再编码一次。
+    /// 兜底重压：首遍产物不比原文件小时，把目标码率压到原片视频码率的 85% 再编码一次。
     /// 取消与致命错误照常抛出，其余失败按"压不下去"处理。
     private func retryVideoSmaller(
         index: Int,
@@ -671,9 +681,19 @@ final class QueueManager {
         guard record.inputBytes > 200_000, previous.bytes > 0 else { return nil }
         let duration = previous.durationSeconds ?? 0
         guard duration.isFinite, duration > 0 else { return nil }
+        // 用视频码率（总码率扣掉音频轨）作为基准：音频按原样透传，
+        // 若把音频也算进目标码率，音频会被算两遍，产物仍可能不比原片小
+        let source = await VideoCompressor.inspectSource(ofFileAt: inputURL)
         let totalBps = Double(record.inputBytes) * 8.0 / duration
-        let audioBps = options.audio == .keep ? 128_000.0 : 0.0
-        let clamped = Int64(min(max(120_000, totalBps * 0.85 - audioBps), 120_000_000))
+        let videoRate = max(0, totalBps - source.audioBitrate)
+        let clamped = Int64(min(max(120_000, videoRate * 0.85), 120_000_000))
+        // 与首遍保持同一套帧率提示，第二次编码才和第一次可比
+        let expectedFps: Int? = {
+            if let cap = options.fps.value {
+                return source.frameRate > 0 ? min(cap, max(1, Int(source.frameRate.rounded()))) : cap
+            }
+            return source.frameRate > 0 ? max(1, Int(source.frameRate.rounded())) : nil
+        }()
         DuckLog.compress.info("兜底重压: 首遍 \(previous.bytes) 原片 \(record.inputBytes) 修正码率 \(clamped)")
         let effH = VideoCompressor.effectiveMaxHeight(tier: options.tier, cap: options.cap)
         let maxDim = effH == Int.max ? nil : effH
@@ -685,6 +705,7 @@ final class QueueManager {
                 targetVideoBitrate: clamped,
                 includeAudio: options.audio == .keep,
                 fpsCap: options.fps.value,
+                expectedFps: expectedFps,
                 preserveHDR: options.preserveHDR,
                 shouldCancel: shouldCancel,
                 onProgress: onProgress

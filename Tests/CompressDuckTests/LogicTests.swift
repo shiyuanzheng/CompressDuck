@@ -210,25 +210,27 @@ final class LogicTests: XCTestCase {
     // MARK: 源码率兜底（"有空间却压不了"的根因修复）
 
     func testEffectiveSourceBitrateFallsBackToFileRate() {
-        // estimatedDataRate 缺失（容器没写码率）时，用文件平均码率兜底
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: 1_200_000), 1_200_000)
+        // estimatedDataRate 缺失（容器没写码率）时，用文件视频码率兜底
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: 1_200_000), 1_200_000)
         // 两者都有时取小，防止 estimatedDataRate 失真把目标码率顶高
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 20_000_000, fileRate: 8_000_000), 8_000_000)
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, fileRate: 8_000_000), 7_500_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 20_000_000, videoRate: 8_000_000), 8_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 7_500_000, videoRate: 8_000_000), 7_500_000)
         // 都取不到时返回 0，调用方按"无约束"处理
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: 0), 0)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: 0), 0)
         // 非法值按缺失处理
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, fileRate: 1_000_000), 1_000_000)
-        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, fileRate: 1_000_000), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: .nan, videoRate: 1_000_000), 1_000_000)
+        XCTAssertEqual(VideoCompressor.effectiveSourceBitrate(trackRate: -1, videoRate: 1_000_000), 1_000_000)
     }
 
     func testTargetBitrateStaysBelowSourceWhenTrackRateMissing() {
         // 场景：低码率源（容器未写码率 → estimatedDataRate = 0），默认参数
         let fileBytes: Int64 = 3_000_000
         let duration = 20.0
-        let fileRate = Double(fileBytes) * 8.0 / duration      // 1.2 Mbps
-        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, fileRate: fileRate)
-        XCTAssertEqual(source, 1_200_000)
+        let totalRate = Double(fileBytes) * 8.0 / duration      // 总码率 1.2 Mbps
+        let audioRate = 128_000.0
+        let videoRate = totalRate - audioRate                    // 视频码率 1.072 Mbps
+        let source = VideoCompressor.effectiveSourceBitrate(trackRate: 0, videoRate: videoRate)
+        XCTAssertEqual(source, videoRate)
 
         let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         let bitrate = opts.videoBitrate(
@@ -305,16 +307,32 @@ final class LogicTests: XCTestCase {
 
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         let out = try PhotoCompressor.compress(data: original, options: options)
-        XCTAssertLessThan(out.count, original.count, "GIF 压缩后应小于原图")
-        XCTAssertTrue(String(decoding: out.prefix(6), as: UTF8.self).hasPrefix("GIF"))
+        let magic = String(decoding: out.prefix(6), as: UTF8.self)
+        let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
+        let detail = "原图 \(original.count) 字节 → 输出 \(out.count) 字节，魔数 \(magic)，最长边 \(outMaxDim)"
+
+        XCTAssertTrue(magic.hasPrefix("GIF"), detail)
+        // 缩放兜底确实生效：输出最长边应是原图的 80%
+        XCTAssertEqual(outMaxDim, 384, detail)
+        XCTAssertLessThan(out.count, original.count, detail)
     }
 
     // MARK: 跳过原因文案
 
     func testSkipReasonExplainsActualRatio() {
-        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 1200).contains("还大"))
-        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 995).contains("只比原片小"))
-        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 0).contains("保持原样"))
+        // 产物比原片大
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 1000, outputBytes: 1200).contains("还大 20%"))
+        // 产物略小于原片（skip 判定覆盖 0.99~1.0 这一段，是最常见的场景）
+        let marginal = Fmt.skipReason(inputBytes: 1000, outputBytes: 995)
+        XCTAssertTrue(marginal.contains("小 1%"), marginal)
+        XCTAssertFalse(marginal.contains("0%"), marginal)
+        // 完全没变小：不能出现"0%"
+        let flat = Fmt.skipReason(inputBytes: 1000, outputBytes: 1000)
+        XCTAssertFalse(flat.contains("0%"), flat)
+        // 尺寸缺失
+        XCTAssertTrue(Fmt.skipReason(inputBytes: 0, outputBytes: 0).contains("保持原样"))
     }
 
     // MARK: 图片输出魔数扩展名识别

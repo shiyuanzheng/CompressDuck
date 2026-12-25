@@ -31,7 +31,7 @@ struct QueueView: View {
                         let liveSkipped = skippedJobs.filter { ($0.record.errorText ?? "").contains("实况") }.count
                         let optimalSkipped = skippedJobs.count - liveSkipped
                         let summaryParts = [
-                            optimalSkipped > 0 ? "\(optimalSkipped) 个文件已是最优，未改动" : nil,
+                            optimalSkipped > 0 ? "\(optimalSkipped) 个文件压缩后没能再变小" : nil,
                             liveSkipped > 0 ? "\(liveSkipped) 张实况照片已跳过（避免变为静态图）" : nil
                         ].compactMap { $0 }
                         Label(summaryParts.joined(separator: " · "), systemImage: "info.circle")
@@ -39,6 +39,20 @@ struct QueueView: View {
                             .foregroundStyle(Duck.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 8)
+                        // 逐条给出原因：只留一句笼统的"未改动"，用户分不清
+                        // "本来就很小"和"压出来反而更大"
+                        ForEach(skippedJobs.prefix(3)) { job in
+                            Text(job.record.errorText ?? "已是最优，未改动")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Duck.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if skippedJobs.count > 3 {
+                            Text("还有 \(skippedJobs.count - 3) 个同类文件")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Duck.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     if queue.deletedOriginalsCount > 0 {
                         RecentlyDeletedHintCard(
@@ -126,7 +140,7 @@ struct QueueView: View {
                 }
                 let summary = [
                     doneJobs.isEmpty ? nil : "完成 \(doneJobs.count)/\(queue.jobs.count)",
-                    skipped > 0 ? "已是最优 \(skipped)" : nil,
+                    skipped > 0 ? "未能再变小 \(skipped)" : nil,
                     failed > 0 ? "失败 \(failed)" : nil,
                     canceled > 0 ? "取消 \(canceled)" : nil
                 ].compactMap { $0 }.joined(separator: "，")
@@ -411,7 +425,7 @@ extension JobRow {
                 }
             }
         case .skipped:
-            TagBadge("已是最优", Duck.muted)
+            TagBadge(job.record.errorText?.contains("实况") == true ? "已跳过" : "未改动", Duck.muted)
         case .failed:
             HStack(spacing: 8) {
                 TagBadge("失败", Duck.red)
