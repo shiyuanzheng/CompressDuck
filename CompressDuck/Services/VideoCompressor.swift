@@ -102,6 +102,27 @@ enum VideoCompressor {
         return nil
     }
 
+    /// 目标视频码率的钳位：首遍与兜底重压共用，避免两处下限各自漂移。
+    ///
+    /// 编码器需要一个能出画面的最低码率，但**这个下限绝不能高过源码率**——
+    /// 否则低码率源（低动态录屏、监控片段）会被钳到比原片更高的码率，
+    /// 产物必然更大 → 判 skip → 用户看到"有空间却压不了"。
+    /// 所以已知源码率时，下限取「常规下限」与「源码率的一半」的较小值。
+    static func clampedVideoBitrate(
+        _ desired: Double,
+        sourceVideoBitrate: Double?,
+        floor: Double = 150_000
+    ) -> Int64 {
+        let safeDesired = desired.isFinite ? desired : floor
+        var effectiveFloor = floor
+        if let src = sourceVideoBitrate, src.isFinite, src > 0 {
+            effectiveFloor = min(floor, src * 0.5)
+        }
+        // 极低码率源下 effectiveFloor 可能很小，保底 1kbps 以免编码器拿到 0
+        effectiveFloor = max(1_000, effectiveFloor)
+        return Int64(max(effectiveFloor, min(safeDesired, 120_000_000)))
+    }
+
     /// 期望输出帧率：帧率上限与源帧率取小（上限不得把视频变快），
     /// 没有上限时沿用源帧率。首遍与兜底重压必须用同一套帧率提示，两次产物才可比。
     static func expectedFrameRate(fpsCap: Int?, sourceFps: Float) -> Int? {

@@ -691,7 +691,13 @@ final class QueueManager {
         let measuredAudio = previous.usedBitrate.map { max(0, Double(previous.bytes) * 8.0 / duration - Double($0)) } ?? 0
         let audioBudget = min(max(source.audioBitrate, measuredAudio), totalBps * 0.9)
         let videoRate = max(0, totalBps - audioBudget)
-        let clamped = Int64(min(max(120_000, videoRate * 0.85), 120_000_000))
+        // 下限同样不得高过源视频码率：低码率源若被钳到 120kbps，
+        // 兜底这一遍依旧压不小，两遍都白跑（与首遍共用同一套钳位逻辑）
+        let clamped = VideoCompressor.clampedVideoBitrate(
+            videoRate * 0.85,
+            sourceVideoBitrate: videoRate > 0 ? videoRate : nil,
+            floor: 120_000
+        )
         // 与首遍保持同一套帧率提示，第二次编码才和第一次可比
         let expectedFps = VideoCompressor.expectedFrameRate(fpsCap: options.fps.value, sourceFps: source.frameRate)
         DuckLog.compress.info("兜底重压: 首遍 \(previous.bytes) 原片 \(record.inputBytes) 音频预算 \(Int(audioBudget)) 修正码率 \(clamped)")

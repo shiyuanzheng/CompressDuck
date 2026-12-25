@@ -93,12 +93,68 @@ final class CompressionInvariantsTests: XCTestCase {
                     sourceBitrate: source,
                     sourceFps: 30
                 )
-                XCTAssertLessThanOrEqual(
+                XCTAssertLessThan(
                     Double(bitrate), source,
-                    "\(tier.rawValue)/\(format.rawValue) 的目标码率高于源码率"
+                    "\(tier.rawValue)/\(format.rawValue) 的目标码率不低于源码率"
                 )
             }
         }
+    }
+
+    /// INV-2 的低码率区间：常规下限（150k/120k）不得把目标码率顶到源码率之上。
+    ///
+    /// 这是"有空间却压不了"的一个成因：低动态录屏/监控片段源码率可能只有
+    /// 50~200kbps，若下限硬钳到 150k，首遍产物比原片大；兜底重压的 120k
+    /// 下限同样高于源，两遍都白跑，最终判 skip。
+    func testTargetBitrateStaysUnderSourceForLowBitrateSources() {
+        for source in [50_000.0, 100_000.0, 200_000.0] {
+            for tier in QualityTier.allCases {
+                for format in OutputFormat.allCases {
+                    let opts = CompressionOptions(tier: tier, cap: .original, format: format)
+                    let bitrate = opts.videoBitrate(
+                        durationSeconds: 20,
+                        outputWidth: 1920,
+                        outputHeight: 1080,
+                        sourceBitrate: source,
+                        sourceFps: 30
+                    )
+                    XCTAssertLessThan(
+                        Double(bitrate), source,
+                        "源 \(Int(source))bps / \(tier.rawValue)/\(format.rawValue)：目标 \(bitrate) 被下限顶到源码率之上"
+                    )
+                }
+            }
+        }
+    }
+
+    /// 首遍与兜底重压共用同一套钳位：两者的下限都不得高过源码率。
+    func testBitrateFloorNeverExceedsSourceInBothPasses() {
+        let source = 100_000.0
+        // 首遍下限 150k、兜底下限 120k，都必须让位给源码率
+        let firstPass = VideoCompressor.clampedVideoBitrate(
+            source * 0.5, sourceVideoBitrate: source, floor: 150_000
+        )
+        let retryPass = VideoCompressor.clampedVideoBitrate(
+            source * 0.85, sourceVideoBitrate: source, floor: 120_000
+        )
+        XCTAssertLessThan(Double(firstPass), source, "首遍下限顶高了目标码率")
+        XCTAssertLessThan(Double(retryPass), source, "兜底下限顶高了目标码率")
+
+        // 源码率未知时保留常规下限（不能凭空压低正常素材的画质）
+        XCTAssertEqual(
+            VideoCompressor.clampedVideoBitrate(1_000, sourceVideoBitrate: nil, floor: 150_000),
+            150_000
+        )
+        // 高码率源不受影响：下限仍是常规值，目标由 desired 决定
+        XCTAssertEqual(
+            VideoCompressor.clampedVideoBitrate(4_000_000, sourceVideoBitrate: 8_000_000, floor: 150_000),
+            4_000_000
+        )
+        // 上限仍然生效
+        XCTAssertEqual(
+            VideoCompressor.clampedVideoBitrate(1e12, sourceVideoBitrate: nil),
+            120_000_000
+        )
     }
 
     // MARK: INV-3 只降不升

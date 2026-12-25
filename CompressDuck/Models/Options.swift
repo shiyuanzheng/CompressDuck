@@ -233,7 +233,7 @@ extension CompressionOptions {
             let sourceCap = src * sourceBitrateRatio
             desired = min(desired, sourceCap)
         }
-        return Int64(max(150_000, min(desired, 120_000_000)))
+        return VideoCompressor.clampedVideoBitrate(desired, sourceVideoBitrate: sourceBitrate)
     }
 
     /// 目标 bpp（每像素比特数）：让高/均衡/极限三档在同一分辨率下也有明确区分
