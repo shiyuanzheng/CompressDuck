@@ -261,14 +261,17 @@ final class CompressionInvariantsTests: XCTestCase {
     func testImageIODecodesGifFramesAtFullCanvasSize() throws {
         let original = try Self.makeMultiFrameGif(size: 240, frames: 3)
         let src = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
-        let canvasW = (CGImageSourceCopyProperties(src, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int
-        let canvasH = (CGImageSourceCopyProperties(src, nil) as? [CFString: Any])?[kCGImagePropertyPixelHeight] as? Int
+        XCTAssertEqual(CGImageSourceGetCount(src), 3)
+        // 画布尺寸从首帧取：GIF 的顶层属性字典里 PixelWidth/PixelHeight 并不总有值
+        let firstFrame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let canvasW = firstFrame.width
+        let canvasH = firstFrame.height
         XCTAssertEqual(canvasW, 240)
         XCTAssertEqual(canvasH, 240)
         for i in 0..<CGImageSourceGetCount(src) {
             let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, i, nil))
-            XCTAssertEqual(frame.width, 240, "第 \(i) 帧不是全画布宽——ImageIO 返回了局部矩形")
-            XCTAssertEqual(frame.height, 240, "第 \(i) 帧不是全画布高——ImageIO 返回了局部矩形")
+            XCTAssertEqual(frame.width, canvasW, "第 \(i) 帧不是全画布宽——ImageIO 返回了局部矩形")
+            XCTAssertEqual(frame.height, canvasH, "第 \(i) 帧不是全画布高——ImageIO 返回了局部矩形")
         }
     }
 
