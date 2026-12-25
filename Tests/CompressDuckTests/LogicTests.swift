@@ -257,15 +257,8 @@ final class LogicTests: XCTestCase {
 
     // MARK: GIF 缩放兜底
 
-    func testGifShrinkMaxDim() {
-        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 800, pixelHeight: 600), 640)
-        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 100, pixelHeight: 100), 240)
-        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 0, pixelHeight: 0), 0)
-    }
-
-    func testGifCompressionProducesSmallerOutput() throws {
-        // 造一张高熵 GIF：同分辨率重编码必然压不小，只能靠降一档尺寸压下去
-        let size = 480
+    /// 造一张高熵测试帧（GIF 同尺寸重编码压不小的那种内容）
+    private func makeTestFrame(size: Int) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let ctx = try XCTUnwrap(
             CGContext(
@@ -295,7 +288,11 @@ final class LogicTests: XCTestCase {
                 height: 12
             ))
         }
-        let image = try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
+        return try XCTUnwrap(ctx.makeImage(), "无法生成测试图像")
+    }
+
+    private func makeTestGIF(size: Int) throws -> Data {
+        let image = try makeTestFrame(size: size)
         let gifData = NSMutableData()
         let dest = try XCTUnwrap(
             CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
@@ -303,8 +300,42 @@ final class LogicTests: XCTestCase {
         )
         CGImageDestinationAddImage(dest, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
-        let original = gifData as Data
+        return gifData as Data
+    }
 
+    /// 钉住根因：缩放必须自己算，不能靠 ImageIO 的缩略图 API（对 GIF 可能原样返回整帧）
+    func testScaledFrameActuallyShrinks() throws {
+        let frame = try makeTestFrame(size: 480)
+        let scaled = try XCTUnwrap(PhotoCompressor.scaledFrame(frame, maxDim: 384), "缩放失败")
+        XCTAssertEqual(max(scaled.width, scaled.height), 384)
+        // 不放大：目标尺寸不小于原图时原样返回
+        let unchanged = try XCTUnwrap(PhotoCompressor.scaledFrame(frame, maxDim: 480))
+        XCTAssertEqual(max(unchanged.width, unchanged.height), 480)
+        // 非方形按比例
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 800,
+            height: 400,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let wide = try XCTUnwrap(ctx.makeImage())
+        let scaledWide = try XCTUnwrap(PhotoCompressor.scaledFrame(wide, maxDim: 400))
+        XCTAssertEqual(scaledWide.width, 400)
+        XCTAssertEqual(scaledWide.height, 200)
+    }
+
+    func testGifShrinkMaxDim() {
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 800, pixelHeight: 600), 640)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 100, pixelHeight: 100), 240)
+        XCTAssertEqual(PhotoCompressor.gifShrinkMaxDim(pixelWidth: 0, pixelHeight: 0), 0)
+    }
+
+    func testGifCompressionProducesSmallerOutput() throws {
+        // 造一张高熵 GIF：同分辨率重编码压不小，只能靠降尺寸压下去
+        let original = try makeTestGIF(size: 480)
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         let out = try PhotoCompressor.compress(data: original, options: options)
         let magic = String(decoding: out.prefix(6), as: UTF8.self)
@@ -314,7 +345,7 @@ final class LogicTests: XCTestCase {
         let detail = "原图 \(original.count) 字节 → 输出 \(out.count) 字节，魔数 \(magic)，最长边 \(outMaxDim)"
 
         XCTAssertTrue(magic.hasPrefix("GIF"), detail)
-        // 缩放兜底确实生效：输出最长边应是原图的 80%
+        // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
         XCTAssertEqual(outMaxDim, 384, detail)
         XCTAssertLessThan(out.count, original.count, detail)
     }
