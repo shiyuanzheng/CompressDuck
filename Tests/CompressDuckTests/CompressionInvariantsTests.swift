@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
 /// 2. 目标码率不得高于源码率——否则产物必然比原片大，用户看到的是"有空间却压不了"
 /// 3. 只降不升：分辨率与帧率都不得把素材放大
 /// 4. 音轨要么原样搬运（AAC/ALAC/PCM），要么重编码，绝不静默丢轨
-/// 5. 动图也要能压下去：降一档尺寸后必须真的变小
+/// 5. 动图能压小时必须真的压小；压不小时保留原尺寸，绝不输出更大的文件
+/// 6. 音频码率估不到就按未知处理，不能猜——猜小了会把音频挤进视频预算
+/// 7. 多帧动图不得被拆坏：帧数、每帧画布尺寸都要保住
 final class CompressionInvariantsTests: XCTestCase {
 
     // MARK: INV-1 压不小就不动它（阈值唯一 + 不计入腾出空间）
@@ -180,7 +182,7 @@ final class CompressionInvariantsTests: XCTestCase {
         // 素材必须是"缩尺寸确实能压小"的那种：大块纯色 + 小调色板。
         // 高熵噪点/多色渐变不适用（见 INV-5b），先验证前提成立，
         // 免得素材漂移后本用例静默退化成空断言。
-        let gifData = try Self.makeGradientGif(size: 480)
+        let gifData = try Self.makeColorBlockGif(size: 480)
         let original = gifData as Data
         let shrunk = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
         XCTAssertLessThan(shrunk.count, original.count, "素材前提不成立：缩小后并没有更小")
@@ -220,13 +222,16 @@ final class CompressionInvariantsTests: XCTestCase {
         XCTAssertEqual(max(outFrame.width, outFrame.height), 480, "更大的缩小候选被采用了")
     }
 
-    // MARK: INV-6 音频预算：估不到时不能把音频挤进视频预算
+    // MARK: INV-6 音频预算：估不到时不能猜
 
-    /// ALAC 无损音轨常有 700~1100 kbps，且 estimatedDataRate 可能为 0。
-    /// 此时 estimateAudioBitrate 必须返回 0（"未知"），而不是猜一个 128 kbps——
-    /// 猜小了会让兜底重压把音频算进视频预算，产物依旧压不小。
-    func testAudioBitrateIsNotGuessedForCompressedFormats() async {
-        // 无音轨的资产：必须返回 0，不能凭空造出一个码率
+    /// estimateAudioBitrate 只用可测来源（轨道 estimatedDataRate、未压缩 PCM 的 ASBD）。
+    /// 取不到就返回 0（"未知"），绝不猜一个数——ALAC 无损常有 700~1100 kbps，
+    /// 按常见 AAC 的 128 kbps 猜会把音频挤进视频预算，兜底重压依旧压不小。
+    ///
+    /// 这里覆盖"完全取不到音轨"这条路径。压缩格式（AAC/ALAC）在
+    /// estimatedDataRate 为 0 时也走同一出口（PCM-only 的 ASBD 分支跳过它们），
+    /// 但那需要真实媒体素材，单测里造不出来，留待真机验证。
+    func testAudioBitrateIsZeroWhenNoTrackAvailable() async {
         let url = FileManager.default.temporaryDirectory
             .appending(path: "invariants_no_audio_\(UUID().uuidString).mov")
         let asset = AVAsset(url: url)  // 文件不存在 → 取不到任何音轨
@@ -237,37 +242,40 @@ final class CompressionInvariantsTests: XCTestCase {
     // MARK: INV-7 多帧动图：帧数、画布尺寸、帧延迟都不得丢
 
     /// 多帧 GIF 逐帧重编码后：帧数不变、每帧尺寸一致（都等于画布）、
-    /// 帧延迟保留。这条钉住"自己用 CGContext 缩放"不会把动图拆坏。
+    /// 字节更小。这条钉住"自己用 CGContext 缩放"不会把动图拆坏。
+    /// 用 480px 而非 240px：gifShrinkMaxDim 有 240 下限，240px 素材正好卡在
+    /// 临界点上，兜底会因"再降一档不小于当前"而放弃，测不到想测的路径。
     func testMultiFrameGifKeepsFrameCountAndCanvasSize() throws {
-        let original = try Self.makeMultiFrameGif(size: 240, frames: 4)
+        let original = try Self.makeMultiFrameGif(size: 480, frames: 4)
         let srcCount = CGImageSourceCreateWithData(original as CFData, nil)
             .map { CGImageSourceGetCount($0) } ?? -1
         XCTAssertEqual(srcCount, 4, "素材应有 4 帧")
 
-        let out = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 192)
+        let out = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
         let outSrc = try XCTUnwrap(CGImageSourceCreateWithData(out as CFData, nil))
         XCTAssertEqual(CGImageSourceGetCount(outSrc), 4, "帧数丢了")
         for i in 0..<CGImageSourceGetCount(outSrc) {
             let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(outSrc, i, nil), "第 \(i) 帧解不出来")
-            XCTAssertEqual(frame.width, 192, "第 \(i) 帧宽不是画布宽")
-            XCTAssertEqual(frame.height, 192, "第 \(i) 帧高不是画布高")
+            XCTAssertEqual(frame.width, 384, "第 \(i) 帧宽不是画布宽")
+            XCTAssertEqual(frame.height, 384, "第 \(i) 帧高不是画布高")
         }
         XCTAssertLessThan(out.count, original.count, "多帧动图也该压得小")
     }
 
     /// 验证一个此前未证实的前提：ImageIO 解码 GIF 时是否已把帧合成到全画布。
     /// 若返回的是局部更新矩形（帧差分未合成），自己缩放就会错位/缩过头。
-    /// 这里用一张"第二帧只改局部"的 GIF 检查每帧解码尺寸是否都等于画布尺寸。
+    /// 素材为多帧整幅重绘型；逐帧断言解码尺寸等于首帧（画布）尺寸。
+    /// 边界：尚未用 ffmpeg 局部更新型素材直接验证，那条留作后续。
     func testImageIODecodesGifFramesAtFullCanvasSize() throws {
-        let original = try Self.makeMultiFrameGif(size: 240, frames: 3)
+        let original = try Self.makeMultiFrameGif(size: 480, frames: 3)
         let src = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
         XCTAssertEqual(CGImageSourceGetCount(src), 3)
         // 画布尺寸从首帧取：GIF 的顶层属性字典里 PixelWidth/PixelHeight 并不总有值
         let firstFrame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
         let canvasW = firstFrame.width
         let canvasH = firstFrame.height
-        XCTAssertEqual(canvasW, 240)
-        XCTAssertEqual(canvasH, 240)
+        XCTAssertEqual(canvasW, 480)
+        XCTAssertEqual(canvasH, 480)
         for i in 0..<CGImageSourceGetCount(src) {
             let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, i, nil))
             XCTAssertEqual(frame.width, canvasW, "第 \(i) 帧不是全画布宽——ImageIO 返回了局部矩形")
@@ -307,11 +315,14 @@ final class CompressionInvariantsTests: XCTestCase {
 
     // MARK: 工具
 
-    /// 造一张"缩尺寸确实能压小"的 GIF：大块纯色区域 + 少量渐变。
-    /// 高熵随机噪点不适合做这个测试——缩放插值会增加熵，GIF 调色板重量化
-    /// 反而让产物更大（CI 实测 480→384 后 64989→69607 字节）。
-    /// 大块纯色在缩小时边界减少，LZW 编码效率提升，产物必然更小。
-    private static func makeGradientGif(size: Int) throws -> NSMutableData {
+    /// 造一张"缩尺寸确实能压小"的 GIF：6 色固定调色板 + 12x12 大色块。
+    /// 色数远低于 GIF 的 256 色上限，可无损索引化；缩小时色块边界减少，
+    /// LZW 行程压缩效率提升，产物真的更小。
+    ///
+    /// 不能用高熵噪点或 hue 渐变（几十种连续色值）——那两类缩放插值会引入新颜色、
+    /// 破坏行程压缩，重编码反而更大（CI 实测噪点 64989→69607、多色渐变 7755→7755）。
+    /// 那种素材上"保留原尺寸"才是正确行为，见 INV-5b。
+    private static func makeColorBlockGif(size: Int) throws -> NSMutableData {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let ctx = try XCTUnwrap(CGContext(
             data: nil,
@@ -392,7 +403,7 @@ final class CompressionInvariantsTests: XCTestCase {
         return gifData as Data
     }
 
-    /// 造一张高熵噪点 GIF：与 makeGradientGif 相对，用于验证"缩小被正确拒绝"
+    /// 造一张高熵噪点 GIF：与 makeColorBlockGif 相对，用于验证"缩小被正确拒绝"
     private static func makeNoiseGif(size: Int) throws -> NSMutableData {
         let ctx = try XCTUnwrap(CGContext(
             data: nil,
