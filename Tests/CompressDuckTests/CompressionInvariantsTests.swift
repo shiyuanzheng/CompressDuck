@@ -177,10 +177,13 @@ final class CompressionInvariantsTests: XCTestCase {
     }
 
     func testAnimatedGifShrinksAndGetsSmaller() throws {
-        // 造一张"缩尺寸确实能压小"的 GIF：大块纯色区域（缩小时色块边界减少，
-        // 调色板与 LZW 编码效率提升），而不是高熵随机噪点（缩放插值反而增加熵）。
+        // 素材必须是"缩尺寸确实能压小"的那种：大块纯色 + 小调色板。
+        // 高熵噪点/多色渐变不适用（见 INV-5b），先验证前提成立，
+        // 免得素材漂移后本用例静默退化成空断言。
         let gifData = try Self.makeGradientGif(size: 480)
         let original = gifData as Data
+        let shrunk = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
+        XCTAssertLessThan(shrunk.count, original.count, "素材前提不成立：缩小后并没有更小")
 
         let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
         let out = try PhotoCompressor.compress(data: original, options: options)
@@ -278,19 +281,23 @@ final class CompressionInvariantsTests: XCTestCase {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        // 大块纯色区域（8x8 网格，每格一种颜色）
-        let grid = 8
+        // 大块纯色 + 固定的小调色板（6 色，12x12 网格）：色块边界在缩小时减少，
+        // LZW 行程压缩效率提升，产物真的更小。
+        // 不能用 hue 渐变生成几十种颜色——那和高熵噪点一样，缩小后插值引入
+        // 新颜色、破坏行程压缩，重编码反而更大（本用例曾因此红过：7755 → 7755）。
+        let palette: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.85, 0.20, 0.20), (0.20, 0.55, 0.85), (0.95, 0.75, 0.15),
+            (0.25, 0.70, 0.35), (0.55, 0.30, 0.70), (0.10, 0.10, 0.10)
+        ]
+        let grid = 12
         let cell = size / grid
+        var idx = 0
         for row in 0..<grid {
             for col in 0..<grid {
-                let hue = CGFloat((row * grid + col) % 16) / 16.0
-                ctx.setFillColor(
-                    red: hue,
-                    green: 1 - hue,
-                    blue: CGFloat(col % 4) / 4.0,
-                    alpha: 1
-                )
+                let c = palette[idx % palette.count]
+                ctx.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
                 ctx.fill(CGRect(x: col * cell, y: row * cell, width: cell, height: cell))
+                idx += 1
             }
         }
         let image = try XCTUnwrap(ctx.makeImage())
