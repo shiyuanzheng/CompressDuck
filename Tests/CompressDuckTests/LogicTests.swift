@@ -380,30 +380,6 @@ final class LogicTests: XCTestCase {
         XCTAssertLessThan(out.count, original.count, detail)
     }
 
-    /// 钉住"缩小未必更小"这条不变量：高熵噪声图缩到 80% 后重编码反而更大
-    /// （插值引入新颜色、破坏 LZW 行程压缩）。此时必须保留原尺寸产物，
-    /// 不能为了"看起来压了"而输出一个更大的文件。
-    func testGifShrinkIsRejectedWhenItWouldGrow() throws {
-        let noise = try makeNoiseGIF(size: 480)
-        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
-        let out = try PhotoCompressor.compress(data: noise, options: options)
-        XCTAssertLessThanOrEqual(out.count, noise.count, "缩小后更大就不该采用")
-        XCTAssertTrue(PhotoCompressor.isGif(data: out))
-    }
-
-    /// 高熵噪声 GIF：与 makeTestGIF 的色块内容相对，用于验证"缩小被正确拒绝"
-    private func makeNoiseGIF(size: Int) throws -> Data {
-        let image = try makeTestFrame(size: size)
-        let gifData = NSMutableData()
-        let dest = try XCTUnwrap(
-            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil),
-            "无法创建 GIF 编码器"
-        )
-        CGImageDestinationAddImage(dest, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(dest))
-        return gifData as Data
-    }
-
     // MARK: 跳过原因文案
 
     func testSkipReasonExplainsActualRatio() {

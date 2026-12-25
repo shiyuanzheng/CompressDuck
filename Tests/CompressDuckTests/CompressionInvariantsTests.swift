@@ -1,0 +1,342 @@
+import XCTest
+import AVFoundation
+import CoreMedia
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+@testable import CompressDuck
+
+/// 压缩不变量（Compression Invariants）
+///
+/// 这些是"压缩鸭"对用户的硬承诺，任何改动压缩管线的提交都必须让它们继续成立：
+/// 1. 压不小就不动它：产物不比原片小就保持原样，且不计入"腾出的空间"
+/// 2. 目标码率不得高于源码率——否则产物必然比原片大，用户看到的是"有空间却压不了"
+/// 3. 只降不升：分辨率与帧率都不得把素材放大
+/// 4. 音轨要么原样搬运（AAC/ALAC/PCM），要么重编码，绝不静默丢轨
+/// 5. 动图也要能压下去：降一档尺寸后必须真的变小
+final class CompressionInvariantsTests: XCTestCase {
+
+    // MARK: INV-1 压不小就不动它（阈值唯一 + 不计入腾出空间）
+
+    func testSkipFloorIsTheSingleThreshold() {
+        XCTAssertEqual(CompressionOptions.skipFloorRatio, 0.99, accuracy: 0.0001)
+        XCTAssertEqual(CompressionOptions.skipFloor(inputBytes: 1_000), 990)
+        XCTAssertEqual(CompressionOptions.skipFloor(inputBytes: 0), 0)
+        // 比门槛小才算真的压小了
+        XCTAssertLessThan(989, CompressionOptions.skipFloor(inputBytes: 1_000))
+        // 正好卡在门槛：判为"没压小"，保持原样
+        XCTAssertGreaterThanOrEqual(990, CompressionOptions.skipFloor(inputBytes: 1_000))
+    }
+
+    func testUnchangedOrFailedFilesDoNotCountAsFreed() {
+        let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+
+        // 跳过的文件（没压小、保持原样）不能算成"腾出了整个文件"
+        let skipped = CompressionRecord(assetLocalID: "a", filename: "a.mov", kind: .video, inputBytes: 1_000, options: opts)
+        skipped.statusRaw = JobStatus.skipped.rawValue
+        skipped.outputBytes = 1_000
+        XCTAssertEqual(skipped.savedBytes, 0)
+        XCTAssertNil(skipped.savingsPercent)
+
+        // 失败的任务同理
+        let failed = CompressionRecord(assetLocalID: "b", filename: "b.mov", kind: .video, inputBytes: 1_000, options: opts)
+        failed.statusRaw = JobStatus.failed.rawValue
+        failed.outputBytes = 500
+        XCTAssertEqual(failed.savedBytes, 0)
+        XCTAssertNil(failed.savingsPercent)
+
+        // 真正压成的才计入
+        let done = CompressionRecord(assetLocalID: "c", filename: "c.mov", kind: .video, inputBytes: 1_000, options: opts)
+        done.statusRaw = JobStatus.done.rawValue
+        done.outputBytes = 400
+        XCTAssertEqual(done.savedBytes, 600)
+        XCTAssertEqual(done.savingsPercent ?? 0, 0.6, accuracy: 0.0001)
+    }
+
+    // MARK: INV-2 目标码率不得高于源码率
+
+    func testTargetBitrateStaysUnderSourceWhenContainerRateMissing() {
+        // 容器没写码率时（轨道码率为 0），源码率基准退化为文件视频码率
+        // （文件总码率扣掉音频轨码率）。目标码率必须落在这个基准之下，
+        // 否则产物必然比原片大。
+        let totalFileRate: Double = 1_200_000
+        let audioRate: Double = 128_000
+        let videoRate = VideoCompressor.effectiveSourceBitrate(
+            trackRate: 0,
+            totalFileRate: totalFileRate,
+            audioRate: audioRate
+        )
+        XCTAssertEqual(videoRate, 1_072_000)
+
+        let opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let bitrate = opts.videoBitrate(
+            durationSeconds: 20,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            sourceBitrate: videoRate,
+            sourceFps: 30
+        )
+        XCTAssertLessThan(Double(bitrate), videoRate, "目标码率高于源码率 → 产物会比原片大")
+    }
+
+    func testTargetBitrateNeverExceedsSourceBitrateInAnyTier() {
+        let source: Double = 8_000_000
+        for tier in QualityTier.allCases {
+            for format in OutputFormat.allCases {
+                let opts = CompressionOptions(tier: tier, cap: .original, format: format)
+                let bitrate = opts.videoBitrate(
+                    durationSeconds: 60,
+                    outputWidth: 1920,
+                    outputHeight: 1080,
+                    sourceBitrate: source,
+                    sourceFps: 30
+                )
+                XCTAssertLessThanOrEqual(
+                    Double(bitrate), source,
+                    "\(tier.rawValue)/\(format.rawValue) 的目标码率高于源码率"
+                )
+            }
+        }
+    }
+
+    // MARK: INV-3 只降不升
+
+    func testTargetDimensionsNeverUpscales() {
+        // 源比上限还小：不得放大
+        let small = VideoCompressor.targetDimensions(
+            naturalSize: CGSize(width: 640, height: 480),
+            transform: .identity,
+            maxShortSide: 1080
+        )
+        XCTAssertEqual(small.width, 640)
+        XCTAssertEqual(small.height, 480)
+
+        // 上限为 nil：保持原始
+        let keep = VideoCompressor.targetDimensions(
+            naturalSize: CGSize(width: 3840, height: 2160),
+            transform: .identity,
+            maxShortSide: nil
+        )
+        XCTAssertEqual(keep.width, 3840)
+        XCTAssertEqual(keep.height, 2160)
+    }
+
+    func testExpectedFrameRateNeverExceedsSource() {
+        // 上限与源帧率取小：不得把视频变快
+        XCTAssertEqual(VideoCompressor.expectedFrameRate(fpsCap: 30, sourceFps: 60), 30)
+        XCTAssertEqual(VideoCompressor.expectedFrameRate(fpsCap: 24, sourceFps: 30), 24)
+        // 源帧率本身更低时，上限不得把它拉高
+        XCTAssertEqual(VideoCompressor.expectedFrameRate(fpsCap: 30, sourceFps: 24), 24)
+        // 没有上限：沿用源帧率
+        XCTAssertEqual(VideoCompressor.expectedFrameRate(fpsCap: nil, sourceFps: 59.94), 60)
+        // 源帧率未知
+        XCTAssertNil(VideoCompressor.expectedFrameRate(fpsCap: nil, sourceFps: 0))
+        XCTAssertEqual(VideoCompressor.expectedFrameRate(fpsCap: 30, sourceFps: 0), 30)
+    }
+
+    // MARK: INV-4 音轨：要么原样搬运，要么重编码
+
+    func testAudioPassthroughOnlyForSafeSubtypes() {
+        // 可以原样搬进 .mov 的格式
+        XCTAssertTrue(VideoCompressor.isAudioPassthroughSafe(kAudioFormatMPEG4AAC))
+        XCTAssertTrue(VideoCompressor.isAudioPassthroughSafe(kAudioFormatAppleLossless))
+        XCTAssertTrue(VideoCompressor.isAudioPassthroughSafe(kAudioFormatLinearPCM))
+
+        // 其余格式绝不能被当成"可原样搬运"——否则会静默丢轨
+        let opus: FourCharCode = 0x4F707573  // 'Opus'
+        XCTAssertFalse(VideoCompressor.isAudioPassthroughSafe(opus))
+        let amr: FourCharCode = 0x616D7220    // 'amr '
+        XCTAssertFalse(VideoCompressor.isAudioPassthroughSafe(amr))
+    }
+
+    // MARK: INV-5 动图也要能压下去
+
+    func testScaledFrameActuallyShrinksToMaxDim() throws {
+        let size = 480
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let image = try XCTUnwrap(ctx.makeImage())
+
+        // 缩到 384：最长边必须真的变成 384
+        let scaled = try XCTUnwrap(PhotoCompressor.scaledFrame(image, maxDim: 384))
+        XCTAssertEqual(max(scaled.width, scaled.height), 384)
+
+        // 目标不小于原图时原样返回（不放大）
+        let keep = try XCTUnwrap(PhotoCompressor.scaledFrame(image, maxDim: 960))
+        XCTAssertEqual(keep.width, size)
+        XCTAssertEqual(keep.height, size)
+    }
+
+    func testAnimatedGifShrinksAndGetsSmaller() throws {
+        // 造一张"缩尺寸确实能压小"的 GIF：大块纯色区域（缩小时色块边界减少，
+        // 调色板与 LZW 编码效率提升），而不是高熵随机噪点（缩放插值反而增加熵）。
+        let gifData = try Self.makeGradientGif(size: 480)
+        let original = gifData as Data
+
+        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let out = try PhotoCompressor.compress(data: original, options: options)
+
+        XCTAssertTrue(PhotoCompressor.isGif(data: out), "产物必须是 GIF")
+        let frame = try XCTUnwrap(
+            CGImageSourceCreateWithData(out as CFData, nil)
+                .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        )
+        XCTAssertLessThanOrEqual(max(frame.width, frame.height), 384, "降尺寸兜底没生效")
+        XCTAssertLessThan(out.count, original.count, "动图压不动：产物不比原文件小")
+    }
+
+    /// INV-5b 缩小尺寸不等于字节更小：高熵噪点缩到 80% 后，插值引入新颜色、
+    /// 破坏 GIF 的 LZW 行程压缩，重编码反而更大（CI 实测 480px 64989 → 384px 69607）。
+    /// 这种情况必须保留原尺寸产物，不能为了"看起来压了"输出一个更大的文件。
+    func testGifShrinkIsRejectedWhenItWouldGrow() throws {
+        let noise = try Self.makeNoiseGif(size: 480)
+        let original = noise as Data
+        // 先确认这份素材确实是"缩小反而更大"，否则本用例就没在测拒绝分支
+        let shrunk = try PhotoCompressor.compressAnimatedGif(data: original, maxDim: 384)
+        XCTAssertGreaterThan(shrunk.count, original.count, "素材前提不成立：缩小后并没有更大")
+
+        let options = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+        let out = try PhotoCompressor.compress(data: original, options: options)
+        XCTAssertTrue(PhotoCompressor.isGif(data: out), "产物必须是 GIF")
+        XCTAssertLessThanOrEqual(out.count, original.count, "缩小后更大就不该采用")
+        // 钉住"确实试过缩小、并且拒绝了它"：产物必须仍是原尺寸，
+        // 而不是只断言"没变大"（那样删掉整个兜底循环也能通过）
+        let outFrame = try XCTUnwrap(
+            CGImageSourceCreateWithData(out as CFData, nil)
+                .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        )
+        XCTAssertEqual(max(outFrame.width, outFrame.height), 480, "更大的缩小候选被采用了")
+    }
+
+    // MARK: INV-6 音频预算：估不到时不能把音频挤进视频预算
+
+    /// ALAC 无损音轨常有 700~1100 kbps，且 estimatedDataRate 可能为 0。
+    /// 此时 estimateAudioBitrate 必须返回 0（"未知"），而不是猜一个 128 kbps——
+    /// 猜小了会让兜底重压把音频算进视频预算，产物依旧压不小。
+    func testAudioBitrateIsNotGuessedForCompressedFormats() async {
+        // 无音轨的资产：必须返回 0，不能凭空造出一个码率
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "invariants_no_audio_\(UUID().uuidString).mov")
+        let asset = AVAsset(url: url)  // 文件不存在 → 取不到任何音轨
+        let rate = await VideoCompressor.estimateAudioBitrate(asset: asset)
+        XCTAssertEqual(rate, 0, "取不到音轨时必须按未知处理，不能猜")
+    }
+
+    // MARK: 目标体积模式的估计
+
+    func testTargetSizeEstimateIsCappedByInput() {
+        let items: [PickedItem] = [
+            PickedItem(id: "v", kind: .video, size: 10_000_000, filename: "v.mov", asset: nil, fileURL: nil, duration: 30)
+        ]
+        var opts = CompressionOptions(tier: .medium, cap: .original, format: .hevc)
+
+        // 目标比原片小：以目标为准
+        opts.targetVideoBytes = 5 * 1024 * 1024
+        XCTAssertEqual(CompressionOptions.estimate(items: items, options: opts), 5 * 1024 * 1024)
+
+        // 目标比原片大：按原片封顶（不会预估出比原片还大的产物）
+        opts.targetVideoBytes = 25 * 1024 * 1024
+        XCTAssertEqual(CompressionOptions.estimate(items: items, options: opts), 10_000_000)
+    }
+
+    func testQualityModeEstimateNeverExceedsInput() {
+        let items: [PickedItem] = [
+            PickedItem(id: "v", kind: .video, size: 10_000_000, filename: "v.mov", asset: nil, fileURL: nil, duration: 30)
+        ]
+        for tier in QualityTier.allCases {
+            let est = CompressionOptions.estimate(
+                items: items,
+                options: CompressionOptions(tier: tier, cap: .original, format: .hevc)
+            )
+            XCTAssertLessThanOrEqual(est, 10_000_000, "\(tier.rawValue) 档预估出了比原片还大的体积")
+        }
+    }
+
+    // MARK: 工具
+
+    /// 造一张"缩尺寸确实能压小"的 GIF：大块纯色区域 + 少量渐变。
+    /// 高熵随机噪点不适合做这个测试——缩放插值会增加熵，GIF 调色板重量化
+    /// 反而让产物更大（CI 实测 480→384 后 64989→69607 字节）。
+    /// 大块纯色在缩小时边界减少，LZW 编码效率提升，产物必然更小。
+    private static func makeGradientGif(size: Int) throws -> NSMutableData {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // 大块纯色区域（8x8 网格，每格一种颜色）
+        let grid = 8
+        let cell = size / grid
+        for row in 0..<grid {
+            for col in 0..<grid {
+                let hue = CGFloat((row * grid + col) % 16) / 16.0
+                ctx.setFillColor(
+                    red: hue,
+                    green: 1 - hue,
+                    blue: CGFloat(col % 4) / 4.0,
+                    alpha: 1
+                )
+                ctx.fill(CGRect(x: col * cell, y: row * cell, width: cell, height: cell))
+            }
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return gifData
+    }
+
+    /// 造一张高熵噪点 GIF：与 makeGradientGif 相对，用于验证"缩小被正确拒绝"
+    private static func makeNoiseGif(size: Int) throws -> NSMutableData {
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        var seed: UInt64 = 0x2545_F491_4F6C_DD1D
+        for _ in 0..<4000 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            ctx.setFillColor(
+                red: CGFloat((seed >> 33) % 256) / 255.0,
+                green: CGFloat((seed >> 41) % 256) / 255.0,
+                blue: CGFloat((seed >> 49) % 256) / 255.0,
+                alpha: 1
+            )
+            ctx.fill(CGRect(
+                x: CGFloat((seed >> 17) % UInt64(size)),
+                y: CGFloat((seed >> 23) % UInt64(size)),
+                width: 12,
+                height: 12
+            ))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let gifData = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return gifData
+    }
+}

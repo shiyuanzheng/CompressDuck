@@ -49,7 +49,7 @@ struct QueueView: View {
                                 .lineLimit(2)
                         }
                         if skippedJobs.count > 3 {
-                            Text("还有 \(skippedJobs.count - 3) 个同类文件")
+                            Text("还有 \(skippedJobs.count - 3) 个已跳过的文件")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Duck.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,7 +141,7 @@ struct QueueView: View {
                 }
                 let summary = [
                     doneJobs.isEmpty ? nil : "完成 \(doneJobs.count)/\(queue.jobs.count)",
-                    skipped > 0 ? "未能再变小 \(skipped)" : nil,
+                    skipped > 0 ? "未改动 \(skipped)" : nil,
                     failed > 0 ? "失败 \(failed)" : nil,
                     canceled > 0 ? "取消 \(canceled)" : nil
                 ].compactMap { $0 }.joined(separator: "，")

@@ -30,7 +30,7 @@ enum PhotoCompressor {
                 : (UTType.jpeg.identifier as CFString)
 
             let baseQuality = effectiveQuality(options)
-            let floor = Int64(Double(data.count) * 0.99)
+            let floor = CompressionOptions.skipFloor(inputBytes: Int64(data.count))
             let maxDim = options.cap.photoMaxDim
             let isSameFormat = (srcType != nil && srcType == (targetUTI as String))
 
@@ -186,7 +186,7 @@ enum PhotoCompressor {
     /// 这里在压不小的时候逐档降尺寸重试，直到产物真的比原文件小，或再怎么降都压不动为止。
     private static func compressGif(data: Data, options: CompressionOptions) throws -> Data {
         var best = try compressAnimatedGif(data: data, maxDim: options.cap.photoMaxDim)
-        let floor = Int64(Double(data.count) * 0.99)
+        let floor = CompressionOptions.skipFloor(inputBytes: Int64(data.count))
         if Int64(best.count) < floor { return best }
         // 以当前产物的实际尺寸为基准逐档降：首遍可能已受分辨率上限约束，
         // 拿原图尺寸算目标反而比首遍还大，白白多编一次还更费。

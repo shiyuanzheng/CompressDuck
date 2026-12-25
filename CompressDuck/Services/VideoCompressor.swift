@@ -102,6 +102,15 @@ enum VideoCompressor {
         return nil
     }
 
+    /// 期望输出帧率：帧率上限与源帧率取小（上限不得把视频变快），
+    /// 没有上限时沿用源帧率。首遍与兜底重压必须用同一套帧率提示，两次产物才可比。
+    static func expectedFrameRate(fpsCap: Int?, sourceFps: Float) -> Int? {
+        if let cap = fpsCap, cap > 0 {
+            return sourceFps > 0 ? min(cap, max(1, Int(sourceFps.rounded()))) : cap
+        }
+        return sourceFps > 0 ? max(1, Int(sourceFps.rounded())) : nil
+    }
+
     /// 源码率基准：轨道码率优先；轨道码率拿不到（容器未写码率）时，
     /// 用文件总码率扣掉音频轨码率兜底。
     ///
@@ -117,30 +126,35 @@ enum VideoCompressor {
         if track > 0 { return track }
         let total = totalFileRate.isFinite && totalFileRate > 0 ? totalFileRate : 0
         guard total > 0 else { return 0 }
-        // 音频最多按总码率的一半计：音频码率是独立估算值，估大了会把视频码率压得过低
+        // 音频最多按总码率的一半计：音频码率是独立估算值，估大了会把视频码率压得过低。
+        // 这个上限只保护"首遍的目标码率"不要过度压缩；真正保证压得小的是
+        // 兜底重压——它用首遍实测字节反推，不依赖这里的估算。
         let audio = min(max(0, audioRate.isFinite ? audioRate : 0), total * 0.5)
         return max(0, total - audio)
     }
 
     /// 音频轨码率（bps）。用于把文件总码率折算成视频码率——
     /// 直接用总码率会让音频被算两遍，音频占比高的素材仍然可能压不小。
+    ///
+    /// 只用可测来源：轨道 estimatedDataRate、未压缩 PCM 的 ASBD。
+    /// 估不到就返回 0（按"音频码率未知"处理），不猜一个数——ALAC 无损音轨
+    /// 常有 700~1100 kbps，按常见 AAC 的 128 kbps 猜会严重低估，
+    /// 反而让兜底重压把音频算进视频预算、依旧压不小。
     static func estimateAudioBitrate(asset: AVAsset) async -> Double {
         let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
         guard let track = tracks.first else { return 0 }
         let est = Double((try? await track.load(.estimatedDataRate)) ?? 0)
         if est.isFinite, est > 0 { return est }
         let descs = (try? await track.load(.formatDescriptions)) ?? []
-        // 未压缩 PCM：ASBD 直接给出真实码率
+        // 只有未压缩 PCM 能用 ASBD 估：压缩格式（AAC/ALAC）的 ASBD 描述的是
+        // 解码后的 PCM，会把音频码率严重高估
         var asbdRate = 0.0
         for desc in descs where CMFormatDescriptionGetMediaSubType(desc) == kAudioFormatLinearPCM {
             guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else { continue }
             let bits = asbd.mBitsPerChannel > 0 ? Double(asbd.mBitsPerChannel) : 16
             asbdRate = max(asbdRate, asbd.mSampleRate * Double(asbd.mChannelsPerFrame) * bits)
         }
-        if asbdRate > 0 { return asbdRate }
-        // 压缩格式（AAC/ALAC）的 format description 扩展里没有码率字段，
-        // 按常见 AAC 码率保守估计
-        return 128_000
+        return asbdRate
     }
 
     /// 读取源视频的音频码率与帧率，供兜底重压对齐参数
@@ -217,12 +231,7 @@ enum VideoCompressor {
         let asset = AVAsset(url: inputURL)
         let info = try await preflight(asset: asset, options: options, inputURL: inputURL)
         let codec: AVVideoCodecType = options.format == .hevc ? .hevc : .h264
-        let expectedFps: Int? = {
-            if let cap = options.fps.value {
-                return info.sourceFps > 0 ? min(cap, max(1, Int(info.sourceFps.rounded()))) : cap
-            }
-            return info.sourceFps > 0 ? max(1, Int(info.sourceFps.rounded())) : nil
-        }()
+        let expectedFps = VideoCompressor.expectedFrameRate(fpsCap: options.fps.value, sourceFps: info.sourceFps)
 
         // 单遍直达路由：只有"高码率 + 显著降分辨率"才走系统 preset，其余直接进自定义管线
         let displaySize = info.naturalSize.applying(info.transform)
@@ -244,7 +253,7 @@ enum VideoCompressor {
                onProgress: onProgress
            ) {
             let inBytes = FileManager.default.fileSize(at: inputURL)
-            let floor = Int64(Double(inBytes) * 0.99)
+            let floor = CompressionOptions.skipFloor(inputBytes: inBytes)
             if inBytes == 0 || presetOut.bytes < floor {
                 presetOut.durationSeconds = info.durationSeconds
                 return presetOut
@@ -433,7 +442,9 @@ enum VideoCompressor {
         }
     }
 
-    private static func isAudioPassthroughSafe(_ subtype: FourCharCode) -> Bool {
+    /// 音轨能否原样搬运（不重编码）进 .mov：AAC / ALAC / PCM 可直接透传，
+    /// 其余格式必须重编码成 AAC，否则只能在产物里丢掉音轨。
+    static func isAudioPassthroughSafe(_ subtype: FourCharCode) -> Bool {
         subtype == kAudioFormatMPEG4AAC
             || subtype == kAudioFormatAppleLossless
             || subtype == kAudioFormatLinearPCM
