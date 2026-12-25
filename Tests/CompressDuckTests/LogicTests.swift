@@ -353,12 +353,7 @@ final class LogicTests: XCTestCase {
         let outFrame = CGImageSourceCreateWithData(out as CFData, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let outMaxDim = outFrame.map { max($0.width, $0.height) } ?? -1
-        let detail = """
-        srcType=\(srcType) 期望=\(UTType.gif.identifier) 匹配=\(srcTypeMatchesGif)
-        原图 \(original.count) / 首遍(maxDim:nil) \(first.count) 尺寸 \(firstFrame.map { "\($0.width)x\($0.height)" } ?? "nil")
-        直接(maxDim:384) \(direct384.count) 尺寸 \(direct384Frame.map { "\($0.width)x\($0.height)" } ?? "nil")
-        实际输出 \(out.count) 最长边 \(outMaxDim) 魔数 \(magic)
-        """
+        let detail = "原图 \(original.count) 首遍 \(first.count)/\(firstFrame.map { max($0.width, $0.height) } ?? -1)px 直接384 \(direct384.count)/\(direct384Frame.map { max($0.width, $0.height) } ?? -1)px 输出 \(out.count)/\(outMaxDim)px srcType匹配=\(srcTypeMatchesGif)"
 
         XCTAssertTrue(magic.hasPrefix("GIF"), detail)
         // 缩放兜底确实生效：输出最长边降到原图的 80%（480 → 384）
