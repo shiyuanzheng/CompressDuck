@@ -1,79 +1,261 @@
 name: iOS Build
 
+# 触发条件：main/master 推送、任意 PR、手动触发。
 on:
   push:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      xcode_version:
+        description: "指定 Xcode 版本（如 26.3.0）；留空则使用镜像内已安装的最高版本"
+        required: false
+        default: ""
+
+# 最小权限：CI 只需要读源码，不需要写仓库。
+permissions:
+  contents: read
+
+# 同一 ref 的新运行取消旧运行，避免连续 push 堆积重复构建。
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
+      # action 按 commit SHA 固定，版本号写在注释里便于人工比对与升级。
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select newest Xcode
+      - name: Select Xcode
+        id: xcode
         run: |
-          LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
-          echo "Using $LATEST"
-          sudo xcode-select -s "$LATEST"
+          set -euo pipefail
+          requested="${{ inputs.xcode_version }}"
+          # 显式枚举镜像里装好的各版本 Xcode（不用 ls 解析文件名）。
+          shopt -s nullglob
+          count=0
+          xcode_apps=()
+          for a in /Applications/Xcode_*.app; do
+            xcode_apps+=("$a")
+            count=$((count + 1))
+          done
+          shopt -u nullglob
+          if [ "$count" -eq 0 ] && [ -d /Applications/Xcode.app ]; then
+            xcode_apps=("/Applications/Xcode.app")
+            count=1
+          fi
+          if [ "$count" -eq 0 ]; then
+            echo "::error::runner 上找不到任何 Xcode 安装"
+            exit 1
+          fi
+          if [ -n "$requested" ]; then
+            app=""
+            for a in "${xcode_apps[@]}"; do
+              case "${a##*/}" in
+                "Xcode_${requested}"*) app="$a" ;;
+              esac
+            done
+            if [ -z "$app" ]; then
+              echo "::error::未安装 Xcode ${requested}；可用版本："
+              for a in "${xcode_apps[@]}"; do
+                echo "  ${a##*/}"
+              done
+              exit 1
+            fi
+          else
+            # sort -V 按数字段比较版本号，26.x 一定排在 9.x 前面。
+            app=$(printf '%s\n' "${xcode_apps[@]}" | sort -Vr | head -1)
+          fi
+          sudo xcode-select -s "$app"
+          echo "Using $app"
           xcodebuild -version
+          echo "version=$(xcodebuild -version | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      # DerivedData 缓存：命中时增量编译，省掉整包重编的时间。
+      - name: Cache DerivedData
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/DerivedData
+          key: derived-data-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'CompressDuck/**', 'CompressDuckWidgets/**', 'Tests/**') }}
+          restore-keys: |
+            derived-data-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-
+            derived-data-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          if ! brew list xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          if [ ! -d CompressDuck.xcodeproj ]; then
+            echo "::error::xcodegen 未生成 CompressDuck.xcodeproj"
+            exit 1
+          fi
 
+      # 判定成败一律用 xcodebuild 的真实退出码；日志里的 "BUILD FAILED" 文本只用于阅读，不作为判据。
       - name: Build (iOS Simulator, unsigned)
         run: |
-          set -o pipefail
+          set -euo pipefail
+          set +e
           xcodebuild \
             -project CompressDuck.xcodeproj \
             -scheme CompressDuck \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build.log | grep -c "" >/dev/null || true
+            build 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "--- 编译错误 ---"
           grep -E " error: " build.log | sort -u | head -60 || true
-          grep -q "BUILD FAILED" build.log && exit 1 || true
+          if [ "$status" -ne 0 ]; then
+            echo "::error::xcodebuild 失败（退出码 $status）"
+            exit "$status"
+          fi
+
+      # 固定选一台可用的 iPhone（优先 iPhone 16 Pro），避免"碰巧挑到哪台就哪台"。
+      - name: Pick simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          # 枚举所有可用的 (iOS runtime, iPhone 设备) 候选对：runtime 本身没有设备就自动出局，
+          # 不会误选到只有预览版没有设备的 internal runtime。
+          # 取版本号最高的那一组，同组内优先 iPhone 16 Pro，否则取第一台。
+          # 输出用 TAB 分隔三列：udid / 名称 / runtime 版本。
+          sim_line=$(xcrun simctl list devices available --json | jq -r --arg preferred "iPhone 16 Pro" '
+            . as $root
+            | ([ $root.runtimes[]
+                | select(.isAvailable)
+                | select(.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+                | select(.identifier | test("-(internal|beta|rc|preview)$") | not)
+                | select(.version | test("^[0-9]+(\\.[0-9]+)*$"))
+                | . as $rt
+                | [ ($root.devices[$rt.identifier] // [])[]
+                    | select(.isAvailable)
+                    | select(.name | startswith("iPhone"))
+                    | {udid: .udid, name: .name, runtime: $rt.version} ] ] | flatten) as $cands
+            | if ($cands | length) == 0 then ""
+              else
+                ($cands | map(.runtime) | unique | sort_by(split(".") | map(tonumber)) | last) as $best
+                | ([ $cands[] | select(.runtime == $best) ]) as $top
+                | (($top | map(select(.name == $preferred)) | first) // ($top | first)) as $dev
+                | "\($dev.udid)\t\($dev.name)\t\($dev.runtime)"
+              end')
+          sim_id=$(printf '%s' "$sim_line" | cut -f1)
+          sim_name=$(printf '%s' "$sim_line" | cut -f2)
+          sim_runtime=$(printf '%s' "$sim_line" | cut -f3)
+          if [ -z "$sim_id" ]; then
+            echo "::error::找不到可用的 iOS 模拟器（runtime 与设备均为空）"
+            xcrun simctl list devices available || true
+            exit 1
+          fi
+          echo "Simulator: $sim_name (iOS $sim_runtime)"
+          {
+            echo "id=$sim_id"
+            echo "name=$sim_name"
+            echo "runtime=$sim_runtime"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
         run: |
-          SIM_NAME=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | sed -E 's/^[[:space:]]+(.*) \([0-9A-Fa-f-]+\).*/\1/' | xargs)
-          echo "Simulator: $SIM_NAME"
-          set -o pipefail
+          set -euo pipefail
+          rm -rf TestResults.xcresult
+          set +e
           xcodebuild \
             -project CompressDuck.xcodeproj \
             -scheme CompressDuck \
-            -destination "platform=iOS Simulator,name=$SIM_NAME" \
+            -destination "id=${{ steps.sim.outputs.id }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee test.log | grep -c "" >/dev/null || true
-          grep -E " error: " test.log | sort -u | head -40 || true
-          grep -q "TEST FAILED\|BUILD FAILED" test.log && exit 1 || true
+            test 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "--- 失败用例 ---"
+          grep -E "error: -\[|XCTAssert|failed \(" test.log | sort -u | head -40 || true
+          if [ "$status" -ne 0 ]; then
+            echo "::error::单元测试失败（退出码 $status）"
+            exit "$status"
+          fi
 
       - name: Build unsigned device IPA
         run: |
+          set -euo pipefail
+          set +e
           xcodebuild \
             -project CompressDuck.xcodeproj \
             -scheme CompressDuck \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath devicebuild \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee device.log | grep -c "" >/dev/null || true
+            build 2>&1 | tee device.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "--- 编译错误 ---"
           grep -E " error: " device.log | sort -u | head -40 || true
-          grep -q "BUILD FAILED" device.log && exit 1 || true
+          if [ "$status" -ne 0 ]; then
+            echo "::error::设备版构建失败（退出码 $status）"
+            exit "$status"
+          fi
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/CompressDuck.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::未产出 $APP"
+            exit 1
+          fi
+          rm -rf Payload
           mkdir -p Payload
-          cp -r devicebuild/Build/Products/Release-iphoneos/CompressDuck.app Payload/
+          cp -R "$APP" Payload/
+          rm -f CompressDuck-unsigned.ipa
           zip -qry CompressDuck-unsigned.ipa Payload
+          if [ ! -s CompressDuck-unsigned.ipa ]; then
+            echo "::error::IPA 产物为空"
+            exit 1
+          fi
+          ls -lh CompressDuck-unsigned.ipa
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CompressDuck-ipa
           path: CompressDuck-unsigned.ipa
+          if-no-files-found: error
           retention-days: 30
+
+      # 测试失败时把 .xcresult 一并上传，排查不必再翻日志。
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CompressDuck-xcresult
+          path: TestResults.xcresult
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### iOS Build"
+            echo ""
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Xcode: \`${{ steps.xcode.outputs.version }}\`"
+            echo "- 模拟器: \`${{ steps.sim.outputs.name }}\` (iOS ${{ steps.sim.outputs.runtime }})"
+          } >> "$GITHUB_STEP_SUMMARY"
