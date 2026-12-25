@@ -375,31 +375,72 @@ enum MediaLibrary {
         let ext = supportedVideoExtensions.contains(rawExt) ? rawExt : "mov"
         let name = "in_" + UUID().uuidString + "." + ext
         let url = FileManager.duckTemp.appending(path: name)
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: url) else {
+            throw CompressionError.noData
+        }
+        final class StreamSink: @unchecked Sendable {
+            private let lock = NSLock()
+            private var handle: FileHandle?
+            private var writeError: Error?
+
+            init(_ handle: FileHandle) { self.handle = handle }
+
+            func write(_ chunk: Data) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard let h = handle, writeError == nil else { return }
+                do {
+                    try h.write(contentsOf: chunk)
+                } catch {
+                    writeError = error
+                }
+            }
+
+            func closeAndTakeError() -> Error? {
+                lock.lock()
+                defer { lock.unlock() }
+                if let h = handle {
+                    try? h.close()
+                    handle = nil
+                }
+                return writeError
+            }
+        }
+
+        let sink = StreamSink(handle)
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         return try await withCheckedThrowingContinuation { cont in
             let guardOnce = AtomicOnce()
-            let reqID = PHAssetResourceManager.default().writeData(
+            let reqID = PHAssetResourceManager.default().requestData(
                 for: resource,
-                toFile: url,
-                options: options
-            ) { error in
-                guard guardOnce.tryMark() else {
-                    try? FileManager.default.removeItem(at: url)
-                    return
+                options: options,
+                dataReceivedHandler: { chunk in
+                    if cancelFlag?.isCanceled != true {
+                        sink.write(chunk)
+                    }
+                },
+                completionHandler: { error in
+                    let ioError = sink.closeAndTakeError()
+                    guard guardOnce.tryMark() else {
+                        try? FileManager.default.removeItem(at: url)
+                        return
+                    }
+                    if cancelFlag?.isCanceled == true {
+                        try? FileManager.default.removeItem(at: url)
+                        cont.resume(throwing: CancellationError())
+                    } else if let err = error ?? ioError {
+                        try? FileManager.default.removeItem(at: url)
+                        cont.resume(throwing: err)
+                    } else {
+                        cont.resume(returning: url)
+                    }
                 }
-                if cancelFlag?.isCanceled == true {
-                    try? FileManager.default.removeItem(at: url)
-                    cont.resume(throwing: CancellationError())
-                } else if let error {
-                    try? FileManager.default.removeItem(at: url)
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: url)
-                }
-            }
+            )
             cancelFlag?.onCancel {
                 PHAssetResourceManager.default().cancelDataRequest(reqID)
+                _ = sink.closeAndTakeError()
                 if guardOnce.tryMark() {
                     try? FileManager.default.removeItem(at: url)
                     cont.resume(throwing: CancellationError())
