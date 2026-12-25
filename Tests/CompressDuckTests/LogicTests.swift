@@ -295,6 +295,115 @@ final class LogicTests: XCTestCase {
     func testFmtDurationAndPercent() {
         XCTAssertEqual(Fmt.duration(83), "1:23")
         XCTAssertEqual(Fmt.duration(3600), "1:00:00")
+        XCTAssertEqual(Fmt.duration(-5), "0:00")
+        XCTAssertEqual(Fmt.durationShort(-5), "")
         XCTAssertEqual(Fmt.percent(0.75), "75%")
+    }
+
+    // MARK: 并发工具（AtomicOnce / CancelFlag / ProgressThrottle）
+
+    func testAtomicOnceMarksExactlyOnce() {
+        let once = AtomicOnce()
+        XCTAssertTrue(once.tryMark())
+        XCTAssertFalse(once.tryMark())
+    }
+
+    func testCancelFlagInvokesHandlersImmediatelyAndOnce() {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func add(_ n: Int) {
+                lock.lock()
+                value += n
+                lock.unlock()
+            }
+            var current: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+
+        let flag = CancelFlag()
+        let counter = Counter()
+        flag.onCancel { counter.add(1) }
+        XCTAssertEqual(counter.current, 0)
+        XCTAssertFalse(flag.isCanceled)
+
+        flag.cancel()
+        XCTAssertTrue(flag.isCanceled)
+        XCTAssertEqual(counter.current, 1)
+
+        // 重复 cancel 不应重复触发
+        flag.cancel()
+        XCTAssertEqual(counter.current, 1)
+
+        // 已取消后再注册应立即触发
+        flag.onCancel { counter.add(10) }
+        XCTAssertEqual(counter.current, 11)
+    }
+
+    func testProgressThrottleFiltersBurstAndAllowsCompletion() {
+        let throttle = ProgressThrottle(minInterval: 10.0, minDelta: 0.1)
+        XCTAssertTrue(throttle.shouldEmit(0.0))
+        XCTAssertFalse(throttle.shouldEmit(0.02))
+        XCTAssertTrue(throttle.shouldEmit(0.15))
+        XCTAssertFalse(throttle.shouldEmit(0.16))
+        XCTAssertTrue(throttle.shouldEmit(1.0))
+    }
+
+    // MARK: 单遍统计聚合 RecordStats
+
+    func testRecordStatsSinglePassAggregation() {
+        let opts = CompressionOptions(tier: .medium, cap: .f1080, format: .hevc)
+        let r1 = CompressionRecord(assetLocalID: "a1", filename: "1.mov", kind: .video, inputBytes: 1000, options: opts)
+        r1.statusRaw = JobStatus.done.rawValue
+        r1.outputBytes = 400
+        r1.outputAssetLocalID = "out1"
+
+        let r2 = CompressionRecord(assetLocalID: "a2", filename: "2.jpg", kind: .photo, inputBytes: 500, options: opts)
+        r2.statusRaw = JobStatus.done.rawValue
+        r2.outputBytes = 300
+        r2.outputAssetLocalID = "out2"
+        r2.replacedOriginal = true
+
+        let r3 = CompressionRecord(assetLocalID: "a3", filename: "3.mov", kind: .video, inputBytes: 800, options: opts)
+        r3.statusRaw = JobStatus.pending.rawValue
+
+        let r4 = CompressionRecord(assetLocalID: "a4", filename: "4.mov", kind: .video, inputBytes: 900, options: opts)
+        r4.statusRaw = JobStatus.skipped.rawValue
+
+        let stats = RecordStats(records: [r1, r2, r3, r4])
+        XCTAssertEqual(stats.doneCount, 2)
+        XCTAssertEqual(stats.totalFreed, 800)
+        XCTAssertEqual(stats.totalInput, 1500)
+        XCTAssertEqual(stats.pendingRecords.count, 1)
+        XCTAssertEqual(stats.pendingDeleteRecords.count, 1)
+        XCTAssertEqual(stats.pendingDeleteBytes, 600)
+    }
+
+    // MARK: 10-bit HDR 与灵动岛状态模型
+
+    func testHDRTransferAVMappingAndRecordPersistence() {
+        XCTAssertEqual(VideoCompressor.HDRTransfer.hlg.avTransferFunction, AVVideoTransferFunction_ITU_R_2100_HLG)
+        XCTAssertEqual(VideoCompressor.HDRTransfer.pq.avTransferFunction, AVVideoTransferFunction_SMPTE_ST_2084_PQ)
+
+        let opts = CompressionOptions(tier: .high, cap: .uhd, format: .hevc, preserveHDR: false)
+        let rec = CompressionRecord(assetLocalID: "hdr1", filename: "hdr.mov", kind: .video, inputBytes: 50_000_000, options: opts)
+        XCTAssertFalse(rec.options.preserveHDR)
+    }
+
+    func testLiveActivityContentStateCodable() throws {
+        let state = CompressionActivityAttributes.ContentState(
+            progress: 0.65,
+            completedCount: 3,
+            totalCount: 5,
+            freedBytes: 120_000_000,
+            currentFilename: "IMG_001.MOV",
+            isFinished: false
+        )
+        let data = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(CompressionActivityAttributes.ContentState.self, from: data)
+        XCTAssertEqual(decoded, state)
     }
 }

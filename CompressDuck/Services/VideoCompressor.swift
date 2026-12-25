@@ -1,20 +1,21 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import VideoToolbox
 
 /// 视频压缩：预检单遍路由 + AVAssetExportSession / AVAssetReader-Writer 硬件编码
+/// 优化：复用预检 AVAsset 与轨道元数据（消除重复加载）、保留容器元数据、帧级进度节流
 enum VideoCompressor {
     struct Output {
         let url: URL
         let bytes: Int64
         var usedBitrate: Int64? = nil
+        var durationSeconds: Double? = nil
     }
 
     static func presetName(tier: QualityTier, cap: ResolutionCap, format: OutputFormat) -> String {
         let eff = effectiveMaxHeight(tier: tier, cap: cap)
-        if format == OutputFormat.hevc {
-            // HEVC 导出 preset 只有 2160/1080 两档；1080p 以下由 needsCustomPipeline
-            // 路由到自定义管线（Reader/Writer 支持任意分辨率），这里不会收到 <1080 的 eff
+        if format == .hevc {
             if eff > 2160 { return AVAssetExportPresetHEVCHighestQuality }
             if eff >= 2160 { return AVAssetExportPresetHEVC3840x2160 }
             return AVAssetExportPresetHEVC1920x1080
@@ -26,21 +27,15 @@ enum VideoCompressor {
     }
 
     static func effectiveMaxHeight(tier: QualityTier, cap: ResolutionCap) -> Int {
-        let a = tier.maxHeight
-        let b = cap.maxHeight
-        switch (a, b) {
-        case (nil, nil):
-            return Int.max
-        case (let a?, nil):
-            return a
-        case (nil, let b?):
-            return b
-        case (let a?, let b?):
-            return min(a, b)
+        switch (tier.maxHeight, cap.maxHeight) {
+        case (nil, nil): return Int.max
+        case (let a?, nil): return a
+        case (nil, let b?): return b
+        case (let a?, let b?): return min(a, b)
         }
     }
 
-    /// 按显示方向的短边计算缩放后像素尺寸（1920x1080 在 1080p 上限下保持 1920x1080，不会被误压成 1080x608）
+    /// 按显示方向的短边计算缩放后像素尺寸（1920x1080 在 1080p 上限下保持 1920x1080）
     static func targetDimensions(
         naturalSize: CGSize,
         transform: CGAffineTransform,
@@ -64,7 +59,21 @@ enum VideoCompressor {
         return (outW, outH)
     }
 
+    enum HDRTransfer: Equatable {
+        case hlg
+        case pq
+
+        var avTransferFunction: String {
+            switch self {
+            case .hlg: return AVVideoTransferFunction_ITU_R_2100_HLG
+            case .pq: return AVVideoTransferFunction_SMPTE_ST_2084_PQ
+            }
+        }
+    }
+
     private struct VideoPreflight {
+        let asset: AVAsset
+        let videoTrack: AVAssetTrack
         let durationSeconds: Double
         let naturalSize: CGSize
         let transform: CGAffineTransform
@@ -74,6 +83,23 @@ enum VideoCompressor {
         let outputHeight: Int
         let maxDim: Int?
         let targetBitrate: Int64
+        let hdrTransfer: HDRTransfer?
+    }
+
+    private static func detectHDRTransfer(from descriptions: [CMFormatDescription]) -> HDRTransfer? {
+        for desc in descriptions {
+            guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
+                  let transfer = ext[kCMFormatDescriptionExtension_TransferFunction] as? String else {
+                continue
+            }
+            if transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) {
+                return .hlg
+            }
+            if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) {
+                return .pq
+            }
+        }
+        return nil
     }
 
     private static func preflight(asset: AVAsset, options: CompressionOptions) async throws -> VideoPreflight {
@@ -92,6 +118,8 @@ enum VideoCompressor {
         let sourceBitrate = (estRate.isFinite && estRate > 0) ? estRate : 0
         let rawFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
         let sourceFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
+        let formatDescs = (try? await videoTrack.load(.formatDescriptions)) ?? []
+        let hdrTransfer = detectHDRTransfer(from: formatDescs)
 
         let effH = effectiveMaxHeight(tier: options.tier, cap: options.cap)
         let maxDim = effH == Int.max ? nil : effH
@@ -104,6 +132,8 @@ enum VideoCompressor {
             sourceFps: sourceFps > 0 ? sourceFps : nil
         )
         return VideoPreflight(
+            asset: asset,
+            videoTrack: videoTrack,
             durationSeconds: durationSeconds,
             naturalSize: naturalSize,
             transform: transform,
@@ -112,7 +142,8 @@ enum VideoCompressor {
             outputWidth: dims.width,
             outputHeight: dims.height,
             maxDim: maxDim,
-            targetBitrate: targetBitrate
+            targetBitrate: targetBitrate,
+            hdrTransfer: hdrTransfer
         )
     }
 
@@ -132,7 +163,7 @@ enum VideoCompressor {
             return info.sourceFps > 0 ? max(1, Int(info.sourceFps.rounded())) : nil
         }()
 
-        // 单遍直达路由：只有"高码率 + 显著降分辨率"才走系统 preset，其余直接进自定义管线避免双遍无用编码
+        // 单遍直达路由：只有"高码率 + 显著降分辨率"才走系统 preset，其余直接进自定义管线
         let displaySize = info.naturalSize.applying(info.transform)
         let sourceShort = min(abs(displaySize.width), abs(displaySize.height))
         let preset = presetName(tier: options.tier, cap: options.cap, format: options.format)
@@ -144,7 +175,7 @@ enum VideoCompressor {
             && AVAssetExportSession.exportPresets(compatibleWith: asset).contains(preset)
 
         if shouldTryPreset,
-           let presetOut = try await tryExportSession(
+           var presetOut = try await tryExportSession(
                asset: asset,
                inputURL: inputURL,
                preset: preset,
@@ -154,9 +185,9 @@ enum VideoCompressor {
             let inBytes = FileManager.default.fileSize(at: inputURL)
             let floor = Int64(Double(inBytes) * 0.99)
             if inBytes == 0 || presetOut.bytes < floor {
+                presetOut.durationSeconds = info.durationSeconds
                 return presetOut
             }
-            // preset 未达 1% 省幅（例如高效 HEVC 源），丢弃后直接走自定义管线按目标码率压缩
             try? FileManager.default.removeItem(at: presetOut.url)
         }
 
@@ -168,12 +199,13 @@ enum VideoCompressor {
             includeAudio: options.audio == .keep,
             fpsCap: options.fps.value,
             expectedFps: expectedFps,
+            preserveHDR: options.preserveHDR,
+            preflight: info,
             shouldCancel: shouldCancel,
             onProgress: onProgress
         )
     }
 
-    /// 尝试系统 AVAssetExportSession；非取消失败时返回 nil，由调用方自动降级到自定义管线
     private static func tryExportSession(
         asset: AVAsset,
         inputURL: URL,
@@ -247,6 +279,37 @@ enum VideoCompressor {
         fpsCap: Int?,
         expectedFps: Int? = nil,
         forceAudioReencode: Bool = false,
+        preserveHDR: Bool = true,
+        shouldCancel: @escaping @Sendable () -> Bool,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> Output {
+        try await exportCustom(
+            inputURL: inputURL,
+            codec: codec,
+            maxDim: maxDim,
+            targetVideoBitrate: targetVideoBitrate,
+            includeAudio: includeAudio,
+            fpsCap: fpsCap,
+            expectedFps: expectedFps,
+            forceAudioReencode: forceAudioReencode,
+            preserveHDR: preserveHDR,
+            preflight: nil,
+            shouldCancel: shouldCancel,
+            onProgress: onProgress
+        )
+    }
+
+    private static func exportCustom(
+        inputURL: URL,
+        codec: AVVideoCodecType,
+        maxDim: Int?,
+        targetVideoBitrate: Int64,
+        includeAudio: Bool,
+        fpsCap: Int?,
+        expectedFps: Int?,
+        forceAudioReencode: Bool = false,
+        preserveHDR: Bool = true,
+        preflight: VideoPreflight?,
         shouldCancel: @escaping @Sendable () -> Bool,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> Output {
@@ -260,15 +323,34 @@ enum VideoCompressor {
                 fpsCap: fpsCap,
                 expectedFps: expectedFps,
                 forceAudioReencode: forceAudioReencode,
+                preserveHDR: preserveHDR,
+                preflight: preflight,
                 shouldCancel: shouldCancel,
                 onProgress: onProgress
             )
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // 若音轨透传失败，自动强制转码为标准 AAC 重试一次（兼容非标 MP4/微信/下载视频）
+            if preserveHDR && codec == .hevc && !shouldCancel() && !Task.isCancelled {
+                DuckLog.compress.info("10-bit HDR 编码失败，降级 8-bit SDR 重试: \(error.localizedDescription)")
+                return try await exportCustom(
+                    inputURL: inputURL,
+                    codec: codec,
+                    maxDim: maxDim,
+                    targetVideoBitrate: targetVideoBitrate,
+                    includeAudio: includeAudio,
+                    fpsCap: fpsCap,
+                    expectedFps: expectedFps,
+                    forceAudioReencode: forceAudioReencode,
+                    preserveHDR: false,
+                    preflight: preflight,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+            }
             if includeAudio && !forceAudioReencode && !shouldCancel() && !Task.isCancelled {
-                let hasAudioTrack = !((try? await AVAsset(url: inputURL).loadTracks(withMediaType: .audio)) ?? []).isEmpty
+                let asset = preflight?.asset ?? AVAsset(url: inputURL)
+                let hasAudioTrack = !((try? await asset.loadTracks(withMediaType: .audio)) ?? []).isEmpty
                 guard hasAudioTrack else { throw error }
                 DuckLog.compress.info("自定义管线首次失败，尝试强制 AAC 音轨重编码: \(error.localizedDescription)")
                 return try await exportCustomOnce(
@@ -280,6 +362,8 @@ enum VideoCompressor {
                     fpsCap: fpsCap,
                     expectedFps: expectedFps,
                     forceAudioReencode: true,
+                    preserveHDR: preserveHDR,
+                    preflight: preflight,
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
@@ -309,22 +393,44 @@ enum VideoCompressor {
         fpsCap: Int?,
         expectedFps: Int?,
         forceAudioReencode: Bool,
+        preserveHDR: Bool,
+        preflight: VideoPreflight?,
         shouldCancel: @escaping @Sendable () -> Bool,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> Output {
-        let asset = AVAsset(url: inputURL)
-        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CompressionError.encodeFailed
+        let asset = preflight?.asset ?? AVAsset(url: inputURL)
+        let videoTrack: AVAssetTrack
+        let durationSeconds: Double
+        let transform: CGAffineTransform
+        let dims: (width: Int, height: Int)
+        let hdrTransfer: HDRTransfer?
+
+        if let preflight {
+            videoTrack = preflight.videoTrack
+            durationSeconds = preflight.durationSeconds
+            transform = preflight.transform
+            dims = (preflight.outputWidth, preflight.outputHeight)
+            hdrTransfer = preflight.hdrTransfer
+        } else {
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw CompressionError.encodeFailed
+            }
+            let assetDur = (try? await asset.load(.duration))?.seconds ?? 0
+            let trackDur = (try? await track.load(.timeRange))?.duration.seconds ?? 0
+            let dur = (assetDur.isFinite && assetDur > 0) ? assetDur : trackDur
+            guard dur.isFinite, dur > 0 else {
+                throw CompressionError.encodeFailed
+            }
+            let naturalSize = try await track.load(.naturalSize)
+            videoTrack = track
+            durationSeconds = dur
+            transform = try await track.load(.preferredTransform)
+            dims = targetDimensions(naturalSize: naturalSize, transform: transform, maxShortSide: maxDim)
+            let descs = (try? await track.load(.formatDescriptions)) ?? []
+            hdrTransfer = detectHDRTransfer(from: descs)
         }
-        let assetDur = (try? await asset.load(.duration))?.seconds ?? 0
-        let trackDur = (try? await videoTrack.load(.timeRange))?.duration.seconds ?? 0
-        let durationSeconds = (assetDur.isFinite && assetDur > 0) ? assetDur : trackDur
-        guard durationSeconds.isFinite, durationSeconds > 0 else {
-            throw CompressionError.encodeFailed
-        }
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let transform = try await videoTrack.load(.preferredTransform)
-        let dims = targetDimensions(naturalSize: naturalSize, transform: transform, maxShortSide: maxDim)
+
+        let activeHDR: HDRTransfer? = (preserveHDR && codec == .hevc) ? hdrTransfer : nil
 
         CleanupService.ensureDir()
         let outURL = FileManager.duckTemp.appending(path: "out_" + UUID().uuidString + ".mov")
@@ -332,14 +438,19 @@ enum VideoCompressor {
 
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
+        if let meta = try? await asset.load(.metadata), !meta.isEmpty {
+            writer.metadata = meta
+        }
 
+        let pixelFormat: OSType = activeHDR != nil
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let videoReaderOutput = AVAssetReaderTrackOutput(
             track: videoTrack,
             outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: pixelFormat)
             ]
         )
-        // 避免每帧整幅 YUV 像素内存拷贝
         videoReaderOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(videoReaderOutput) else { throw CompressionError.encodeFailed }
         reader.add(videoReaderOutput)
@@ -353,15 +464,26 @@ enum VideoCompressor {
         }
         if codec == .h264 {
             compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+        } else if activeHDR != nil {
+            compressionProps[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+        }
+
+        var videoOutputSettings: [String: Any] = [
+            AVVideoCodecKey: codec,
+            AVVideoWidthKey: NSNumber(value: dims.width),
+            AVVideoHeightKey: NSNumber(value: dims.height),
+            AVVideoCompressionPropertiesKey: compressionProps
+        ]
+        if let activeHDR {
+            videoOutputSettings[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: activeHDR.avTransferFunction,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
+            ]
         }
         let videoWriterInput = AVAssetWriterInput(
             mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: codec,
-                AVVideoWidthKey: NSNumber(value: dims.width),
-                AVVideoHeightKey: NSNumber(value: dims.height),
-                AVVideoCompressionPropertiesKey: compressionProps
-            ]
+            outputSettings: videoOutputSettings
         )
         videoWriterInput.transform = transform
         videoWriterInput.expectsMediaDataInRealTime = false
@@ -388,7 +510,6 @@ enum VideoCompressor {
                     audioWriterInput = wIn
                 }
             }
-            // 不兼容透传或强制重编码时：解码为 PCM 并重编码为标准 AAC
             if audioReaderOutput == nil {
                 let asbd = formatHint.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
                 let outSampleRate = nearestAACSampleRate(asbd?.mSampleRate ?? 44100)
@@ -432,7 +553,6 @@ enum VideoCompressor {
             throw writer.error ?? CompressionError.encodeFailed
         }
 
-        // 预读首帧视频确定真实起始时间戳（兼容带 Edit List / 负 PTS / 非零起始的外部 MP4）
         guard let firstVideoSB = videoReaderOutput.copyNextSampleBuffer() else {
             let err = reader.error ?? CompressionError.encodeFailed
             reader.cancelReading()
@@ -445,6 +565,7 @@ enum VideoCompressor {
         writer.startSession(atSourceTime: sessionStartTime)
 
         let hasAudio = (audioReaderOutput != nil && audioWriterInput != nil)
+        let progressThrottle = ProgressThrottle(minInterval: 0.05, minDelta: 0.005)
 
         return try await withCheckedThrowingContinuation { cont in
             let state = PipelineFinishState()
@@ -466,9 +587,14 @@ enum VideoCompressor {
             func handleWriterDone() {
                 if writer.status == .completed {
                     let size = FileManager.default.fileSize(at: outURL)
-                    // 0 帧 = 空壳视频：文件有容器头所以 size > 0，但一帧画面都没有
                     if size > 0 && state.totalKeptFrames() > 0 {
-                        finishOnce(.success(Output(url: outURL, bytes: size, usedBitrate: targetVideoBitrate)))
+                        onProgress(1.0)
+                        finishOnce(.success(Output(
+                            url: outURL,
+                            bytes: size,
+                            usedBitrate: targetVideoBitrate,
+                            durationSeconds: durationSeconds
+                        )))
                     } else {
                         try? FileManager.default.removeItem(at: outURL)
                         finishOnce(.failure(CompressionError.encodeFailed))
@@ -488,7 +614,6 @@ enum VideoCompressor {
                 }
             }
 
-            // 音视频双独立队列并行，消除串行互相阻塞
             let videoQueue = DispatchQueue(label: "duck.export.video")
             let audioQueue = DispatchQueue(label: "duck.export.audio")
 
@@ -532,8 +657,10 @@ enum VideoCompressor {
                         state.incrementKeptFrames()
                         if durationSeconds > 0, pts.isFinite {
                             let rel = pts - sessionStartTime.seconds
-                            let progress = rel / durationSeconds
-                            onProgress(min(1, max(0, progress)))
+                            let progress = min(1, max(0, rel / durationSeconds))
+                            if progressThrottle.shouldEmit(progress) {
+                                onProgress(progress)
+                            }
                         }
                     }
                 }
@@ -558,7 +685,6 @@ enum VideoCompressor {
                             state.markAudioDone()
                             break
                         }
-                        // 丢弃完全早于会话起始时间的预卷音频样本
                         let aPts = CMSampleBufferGetPresentationTimeStamp(sb)
                         if aPts.isValid && aPts.isNumeric && startSeconds.isFinite && aPts.seconds < startSeconds {
                             let aDur = CMSampleBufferGetDuration(sb)
@@ -577,7 +703,7 @@ enum VideoCompressor {
         }
     }
 
-    /// 线程安全的管线终态守卫（保护多队列状态与 continuation 单次恢复）
+    /// 线程安全的管线终态守卫
     private final class PipelineFinishState: @unchecked Sendable {
         private let lock = NSLock()
         private var finished = false

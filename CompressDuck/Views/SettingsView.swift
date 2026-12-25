@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.autoSave) private var autoSave: Bool = true
     @AppStorage(SettingsKeys.autoResume) private var autoResume: Bool = true
     @AppStorage(SettingsKeys.skipLivePhoto) private var skipLivePhoto: Bool = true
+    @AppStorage(SettingsKeys.preserveHDR) private var preserveHDR: Bool = true
 
     @State private var authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var showCleanedAlert = false
@@ -18,7 +19,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("默认压缩参数") {
                     Picker("画质档位", selection: $defaultTier) {
                         ForEach(QualityTier.allCases) { t in
                             Text(t.title).tag(t.rawValue)
@@ -37,17 +38,20 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Duck.surface)
                 .listRowSeparatorTint(Duck.hairline)
+
                 Section {
                     Toggle("压缩后自动保存到相册", isOn: $autoSave)
                     Toggle("启动时继续未完成任务", isOn: $autoResume)
                     Toggle("跳过实况照片", isOn: $skipLivePhoto)
+                    Toggle("视频保留 10-bit HDR 色彩", isOn: $preserveHDR)
                 } footer: {
-                    Text("关闭自动保存时，压缩结果会留在任务页。开启跳过实况照片可避免动态视频片段丢失变为静态图。")
+                    Text("关闭自动保存时，压缩结果会留在任务页。开启跳过实况照片可避免动态视频片段丢失；HEVC 高效格式支持保留 HDR 广色域。")
                         .foregroundStyle(Duck.muted)
                 }
                 .tint(Duck.primary)
                 .listRowBackground(Duck.surface)
                 .listRowSeparatorTint(Duck.hairline)
+
                 Section("相册权限") {
                     HStack {
                         Text("状态")
@@ -61,39 +65,30 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(Duck.accent)
                         Button("去系统设置修改权限") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
+                            AppActions.openSystemSettings()
                         }
                         .foregroundStyle(Duck.accent)
                     } else if authStatus == .denied || authStatus == .restricted {
                         Button("去系统设置授权") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
+                            AppActions.openSystemSettings()
                         }
                         .foregroundStyle(Duck.accent)
                     }
                 }
                 .listRowBackground(Duck.surface)
                 .listRowSeparatorTint(Duck.hairline)
-                Section("其他") {
+
+                Section("存储维护") {
                     Button("清理临时文件") {
-                        // 只清理旧文件，不动进行中/待处理/待重试任务引用的源文件
-                        let records = (try? modelContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
-                        let protected = Set(
-                            records
-                                .filter { $0.status == .pending || $0.status == .running || $0.status == .failed }
-                                .compactMap(\.sourceFilePath)
-                                .filter { !$0.isEmpty }
-                        )
-                        CleanupService.cleanLeftovers(excludingPaths: protected)
+                        CleanupService.cleanLeftovers(in: modelContext)
+                        DuckFeedback.light()
                         showCleanedAlert = true
                     }
                     .foregroundStyle(Duck.accent)
                 }
                 .listRowBackground(Duck.surface)
                 .listRowSeparatorTint(Duck.hairline)
+
                 Section {
                     LabeledContent("版本") {
                         Text(versionText)

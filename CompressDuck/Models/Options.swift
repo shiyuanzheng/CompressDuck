@@ -168,6 +168,7 @@ struct CompressionOptions {
     var fps: FpsCap = .original
     var targetVideoBytes: Int64? = nil
     var photoQualityOverride: Double? = nil
+    var preserveHDR: Bool = true
 }
 
 extension CompressionOptions {
@@ -333,4 +334,5 @@ enum SettingsKeys {
     static let autoSave = "settings.autoSave"
     static let autoResume = "settings.autoResume"
     static let skipLivePhoto = "settings.skipLivePhoto"
+    static let preserveHDR = "settings.preserveHDR"
 }

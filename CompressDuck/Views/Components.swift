@@ -1,7 +1,7 @@
 import SwiftUI
 import Photos
 
-/// 公共小组件：主/次按钮、进度环、徽章、缩略图
+/// 公共小组件：主/次按钮、进度环、徽章、安全防闪烁缩略图
 struct DuckPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
@@ -50,7 +50,7 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Duck.primary.opacity(0.25), lineWidth: lineWidth)
+                .stroke(Duck.primary.opacity(0.22), lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: max(0.001, min(1, progress)))
                 .stroke(
@@ -81,11 +81,13 @@ struct TagBadge: View {
     }
 }
 
-/// 缩略图（列表/任务行用的小尺寸版本）：支持相册素材与"文件"导入的文件
+/// 缩略图（列表/任务行用）：自动取消离屏请求并校验 key，防止快速滚动时缩略图错位闪烁
 struct AssetThumbView: View {
     var asset: PHAsset?
     var fileURL: URL?
     @State private var image: UIImage?
+    @State private var loadedKey: String = ""
+    @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
     private var thumbKey: String {
         asset?.localIdentifier ?? fileURL?.absoluteString ?? "empty"
@@ -104,6 +106,7 @@ struct AssetThumbView: View {
             }
         }
         .task(id: thumbKey) { load() }
+        .onDisappear { cancelRequest() }
     }
 
     private var placeholderName: String {
@@ -117,24 +120,44 @@ struct AssetThumbView: View {
     }
 
     private func load() {
+        let key = thumbKey
+        guard loadedKey != key else { return }
+        cancelRequest()
+        loadedKey = key
+        image = nil
+
         if let asset {
-            MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 200, height: 200)) { img in
-                Task { @MainActor in
-                    self.image = img
+            requestID = MediaLibrary.thumbnail(asset: asset, pixelSize: CGSize(width: 200, height: 200)) { img in
+                guard let img else { return }
+                if Thread.isMainThread {
+                    if loadedKey == key { image = img }
+                } else {
+                    DispatchQueue.main.async {
+                        if loadedKey == key { image = img }
+                    }
                 }
             }
             return
         }
         guard let fileURL else { return }
         MediaLibrary.fileThumbnail(url: fileURL, pixelSize: CGSize(width: 200, height: 200)) { img in
-            Task { @MainActor in
-                self.image = img
-            }
+            guard let img else { return }
+            if loadedKey == key { image = img }
+        }
+    }
+
+    private func cancelRequest() {
+        if requestID != PHInvalidImageRequestID {
+            MediaLibrary.cancelThumbnail(requestID)
+            requestID = PHInvalidImageRequestID
+        }
+        if image == nil {
+            loadedKey = ""
         }
     }
 }
 
-/// 统一「已移入最近删除」说明卡（QueueView 与 HistoryView 共用，保证图标、间距与文案完全一致）
+/// 统一「已移入最近删除」说明卡（QueueView 与 HistoryView 共用）
 struct RecentlyDeletedHintCard: View {
     let count: Int
     let bytes: Int64

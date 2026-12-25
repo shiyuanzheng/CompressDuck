@@ -2,8 +2,18 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 照片压缩：ImageIO 重编码（HEIC 优先），保留 EXIF/GPS 等元数据，兼容同格式重编与异构格式降级
+/// 照片压缩：ImageIO 重编码（HEIC 优先），单次解码复用（避免二次降质重试重复解码）、保留 EXIF/GPS 并修正 TIFF 方向标签
 enum PhotoCompressor {
+    /// 缓存设备 HEIC 编码能力，避免每张图重复创建临时 CGImageDestination 探测
+    private static let supportsHEIC: Bool = {
+        CGImageDestinationCreateWithData(NSMutableData(), UTType.heic.identifier as CFString, 1, nil) != nil
+    }()
+
+    private struct DecodedBitmap {
+        let image: CGImage
+        let properties: [CFString: Any]
+    }
+
     static func compress(data: Data, options: CompressionOptions) throws -> Data {
         try autoreleasepool {
             guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
@@ -14,13 +24,9 @@ enum PhotoCompressor {
                 return try compressAnimatedGif(data: data, options: options)
             }
 
-            let targetUTI: CFString
-            if options.format == .hevc,
-               CGImageDestinationCreateWithData(NSMutableData(), UTType.heic.identifier as CFString, 1, nil) != nil {
-                targetUTI = UTType.heic.identifier as CFString
-            } else {
-                targetUTI = UTType.jpeg.identifier as CFString
-            }
+            let targetUTI: CFString = (options.format == .hevc && supportsHEIC)
+                ? (UTType.heic.identifier as CFString)
+                : (UTType.jpeg.identifier as CFString)
 
             let baseQuality = effectiveQuality(options)
             let floor = Int64(Double(data.count) * 0.99)
@@ -39,25 +45,30 @@ enum PhotoCompressor {
                 }
             }
 
-            // 2. 同格式重编、缩放模式、AddImageFromSource 失败或未能压小时，走解码重绘确保质量系数真实生效
+            // 2. 同格式重编、缩放模式、AddImageFromSource 失败或未能压小时，单次解码并在后续重试中复用 CGImage
+            var decodedCache: DecodedBitmap?
             if best == nil || (data.count > 0 && Int64(best?.count ?? 0) >= floor) {
                 do {
-                    let decoded = try encodeByDecoding(src: src, targetUTI: targetUTI, maxDim: maxDim, quality: baseQuality)
-                    if best == nil || decoded.count < (best?.count ?? Int.max) {
-                        best = decoded
+                    let decoded = try decodeBitmap(src: src, maxDim: maxDim)
+                    decodedCache = decoded
+                    let encoded = try encodeBitmap(decoded, targetUTI: targetUTI, quality: baseQuality)
+                    if best == nil || encoded.count < (best?.count ?? Int.max) {
+                        best = encoded
                     }
                 } catch {
                     if firstError == nil { firstError = error }
                 }
             }
 
-            // 3. 若用户未手动锁死质量滑杆且仍未低于 99%（如 iPhone HEIC 在 0.85 档位反弹），温柔降质再试一次
+            // 3. 若用户未手动锁死质量滑杆且仍未低于 99%，直接复用已解码的 CGImage 降质重编一次（零重复解码）
             if options.photoQualityOverride == nil,
                data.count > 0,
                (best == nil || Int64(best?.count ?? 0) >= floor) {
                 let stepped = max(0.38, baseQuality - 0.15)
                 if stepped < baseQuality - 0.01 {
-                    if let retry = try? encodeByDecoding(src: src, targetUTI: targetUTI, maxDim: maxDim, quality: stepped) {
+                    let bitmapToUse = decodedCache ?? (try? decodeBitmap(src: src, maxDim: maxDim))
+                    if let bitmapToUse,
+                       let retry = try? encodeBitmap(bitmapToUse, targetUTI: targetUTI, quality: stepped) {
                         if best == nil || retry.count < (best?.count ?? Int.max) {
                             best = retry
                         }
@@ -87,25 +98,13 @@ enum PhotoCompressor {
         return out as Data
     }
 
-    private static func encodeByDecoding(
-        src: CGImageSource,
-        targetUTI: CFString,
-        maxDim: Int?,
-        quality: Double
-    ) throws -> Data {
-        let out = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(out, targetUTI, 1, nil) else {
-            throw CompressionError.encodeFailed
-        }
+    private static func decodeBitmap(src: CGImageSource, maxDim: Int?) throws -> DecodedBitmap {
         var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
-        props[kCGImageDestinationLossyCompressionQuality] = quality
-
-        let bitmap: CGImage
         let pixelW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
         let pixelH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-        let targetMax = maxDim ?? (max(pixelW, pixelH) > 0 ? max(pixelW, pixelH) : nil)
+        let needsResize = maxDim.map { max(pixelW, pixelH) > $0 } ?? false
 
-        if let targetMax {
+        if needsResize, let targetMax = maxDim {
             let thumbOpts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -113,28 +112,39 @@ enum PhotoCompressor {
                 kCGImageSourceShouldCache: false
             ]
             if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
-                bitmap = thumb
-                // 缩略图已应用 EXIF 方向（transform: true），重置方向标签避免二次旋转
+                // 缩略图已应用 EXIF 方向：同步重置顶层与 TIFF 方向标签并移除旧像素尺寸，避免二次旋转
                 props[kCGImagePropertyOrientation] = 1
-            } else if let raw = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) {
-                bitmap = raw
-            } else {
-                throw CompressionError.encodeFailed
+                if var tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                    tiff[kCGImagePropertyTIFFOrientation] = 1
+                    props[kCGImagePropertyTIFFDictionary] = tiff
+                }
+                props.removeValue(forKey: kCGImagePropertyPixelWidth)
+                props.removeValue(forKey: kCGImagePropertyPixelHeight)
+                return DecodedBitmap(image: thumb, properties: props)
             }
-        } else if let raw = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) {
-            bitmap = raw
-        } else {
-            throw CompressionError.encodeFailed
         }
 
-        CGImageDestinationAddImage(dest, bitmap, props as CFDictionary)
+        guard let raw = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw CompressionError.encodeFailed
+        }
+        return DecodedBitmap(image: raw, properties: props)
+    }
+
+    private static func encodeBitmap(_ decoded: DecodedBitmap, targetUTI: CFString, quality: Double) throws -> Data {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, targetUTI, 1, nil) else {
+            throw CompressionError.encodeFailed
+        }
+        var props = decoded.properties
+        props[kCGImageDestinationLossyCompressionQuality] = quality
+        CGImageDestinationAddImage(dest, decoded.image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest), out.length > 0 else {
             throw CompressionError.encodeFailed
         }
         return out as Data
     }
 
-    /// 判断数据是否为 GIF 格式（用于临时文件后缀与格式识别）
+    /// 判断数据是否为 GIF 格式
     static func isGif(data: Data) -> Bool {
         guard data.count >= 6 else { return false }
         let header = String(decoding: data.prefix(6), as: UTF8.self)
@@ -169,8 +179,7 @@ enum PhotoCompressor {
         return options.tier.photoQuality
     }
 
-    /// 动图 GIF：逐帧缩放重编码（保留每帧延迟；GIF 为调色板格式，无质量系数，
-    /// 收益主要来自分辨率上限；若不改尺寸则大概率触发「已是最优」跳过）
+    /// 动图 GIF：逐帧缩放重编码（保留每帧延迟与循环次数）
     static func compressAnimatedGif(data: Data, options: CompressionOptions) throws -> Data {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw CompressionError.noData
@@ -183,7 +192,6 @@ enum PhotoCompressor {
             throw CompressionError.encodeFailed
         }
 
-        // 保留原 GIF 循环次数（如无限循环 0）
         if let srcProps = CGImageSourceCopyProperties(src, nil) as? [CFString: Any],
            let gifProps = srcProps[kCGImagePropertyGIFDictionary] as? [CFString: Any],
            let loopCount = gifProps[kCGImagePropertyGIFLoopCount] as? Int {

@@ -28,8 +28,8 @@ struct CompressRecentVideosIntent: AppIntent {
 
         let limit = max(1, min(50, count))
         let minBytes = Int64(max(0, minSizeMB)) * 1_000_000
-        let assets = MediaLibrary.fetchAssets(filter: .video)
-        guard !assets.isEmpty else {
+        let fetchResult = MediaLibrary.sharedFetchResult(filter: .video)
+        guard fetchResult.count > 0 else {
             return .result(dialog: "相册里没有视频")
         }
         let marks = skipCompressed ? SizeScanCache.loadMarks() : [:]
@@ -40,38 +40,55 @@ struct CompressRecentVideosIntent: AppIntent {
         let format = OutputFormat(rawValue: d.string(forKey: SettingsKeys.defaultFormat) ?? "") ?? .hevc
         let audio = AudioOption(rawValue: d.string(forKey: SettingsKeys.defaultAudio) ?? "") ?? .keep
         let fps = FpsCap(rawValue: d.string(forKey: SettingsKeys.defaultFps) ?? "") ?? .original
-        let options = CompressionOptions(tier: tier, cap: cap, format: format, audio: audio, fps: fps)
+        let preserveHDR = d.object(forKey: SettingsKeys.preserveHDR) == nil ? true : d.bool(forKey: SettingsKeys.preserveHDR)
+        let options = CompressionOptions(tier: tier, cap: cap, format: format, audio: audio, fps: fps, preserveHDR: preserveHDR)
 
-        let container = try ModelContainer(for: CompressionRecord.self)
-        let context = ModelContext(container)
-        let existing = (try? context.fetch(FetchDescriptor<CompressionRecord>())) ?? []
-        let activeIDs = Set(
-            existing
-                .filter { $0.status == .pending || $0.status == .running }
-                .map { $0.assetLocalID }
+        // 优先复用主应用已打开的 ModelContext，避免双 ModelContainer 并发写锁竞争
+        let fallbackContainer: ModelContainer?
+        let context: ModelContext
+        if let mainContext = QueueManager.sharedMain?.modelContext {
+            fallbackContainer = nil
+            context = mainContext
+        } else {
+            let c = try ModelContainer(for: CompressionRecord.self)
+            fallbackContainer = c
+            context = ModelContext(c)
+        }
+        _ = fallbackContainer
+
+        let pendingRaw = JobStatus.pending.rawValue
+        let runningRaw = JobStatus.running.rawValue
+        let activeDesc = FetchDescriptor<CompressionRecord>(
+            predicate: #Predicate<CompressionRecord> {
+                $0.statusRaw == pendingRaw || $0.statusRaw == runningRaw
+            }
         )
+        let activeIDs = Set(((try? context.fetch(activeDesc)) ?? []).map(\.assetLocalID))
 
         var addedRecords: [CompressionRecord] = []
         var skippedCloud = 0
         var skippedAlready = 0
         var skippedSmall = 0
-        for asset in assets {
+
+        for idx in 0..<fetchResult.count {
             if addedRecords.count >= limit { break }
+            let asset = fetchResult.object(at: idx)
             if activeIDs.contains(asset.localIdentifier) { continue }
             if skipCompressed && marks[asset.localIdentifier] != nil {
                 skippedAlready += 1
                 continue
             }
-            if localOnly && !MediaLibrary.isLocallyAvailable(of: asset) {
+            let info = MediaLibrary.resourceInfo(of: asset)
+            if localOnly && !(info?.isLocal ?? true) {
                 skippedCloud += 1
                 continue
             }
-            let size = MediaLibrary.fileSize(of: asset) ?? 0
+            let size = info?.size ?? 0
             if minBytes > 0 && size > 0 && size < minBytes {
                 skippedSmall += 1
                 continue
             }
-            let name = MediaLibrary.originalFilename(of: asset) ?? Fmt.defaultAssetName(asset)
+            let name = info?.name ?? Fmt.defaultAssetName(asset)
             let record = CompressionRecord(
                 assetLocalID: asset.localIdentifier,
                 filename: name,
@@ -82,6 +99,7 @@ struct CompressRecentVideosIntent: AppIntent {
             context.insert(record)
             addedRecords.append(record)
         }
+
         guard !addedRecords.isEmpty else {
             let notes = [
                 skippedAlready > 0 ? "已压缩 \(skippedAlready) 个" : nil,
@@ -90,17 +108,12 @@ struct CompressRecentVideosIntent: AppIntent {
             ].compactMap { $0 }.joined(separator: "，")
             return .result(dialog: notes.isEmpty ? "最近的视频已在压缩队列中" : "没有符合条件的视频（已跳过：\(notes)）")
         }
-        try? context.save()
-        let addedIDs = Set(addedRecords.map(\.id))
 
-        await MainActor.run {
-            guard let queue = QueueManager.sharedMain, let mainContext = queue.modelContext else { return }
-            let allMain = (try? mainContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
-            let recordsToEnqueue = allMain.filter { addedIDs.contains($0.id) }
-            if !recordsToEnqueue.isEmpty {
-                queue.enqueue(records: recordsToEnqueue)
-            }
+        try? context.save()
+        if let queue = QueueManager.sharedMain {
+            queue.enqueue(records: addedRecords)
         }
+
         let skipNotes = [
             skippedAlready > 0 ? "已压 \(skippedAlready)" : nil,
             skippedCloud > 0 ? "云端 \(skippedCloud)" : nil,
@@ -112,7 +125,6 @@ struct CompressRecentVideosIntent: AppIntent {
         return .result(dialog: "嘎！已加入 \(addedRecords.count) 个视频（已跳过：\(skipNotes)）")
     }
 }
-
 
 /// Siri 短语入口（AppShortcutsProvider 要求 appShortcuts 为 nonisolated 且不可变）
 struct CompressDuckShortcuts: AppShortcutsProvider {

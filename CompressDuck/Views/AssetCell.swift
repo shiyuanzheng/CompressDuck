@@ -1,7 +1,7 @@
 import SwiftUI
 import Photos
 
-/// 素材网格单元格：响应式正方形缩略图 + 左上已压缩角标 + 底部时长/大小 + 选中黄框右上✓
+/// 素材网格单元格：响应式正方形缩略图 + 底部柔暗护底 + 左上已压缩角标 + 实况标识 + 底部时长/大小 + 选中黄框序号
 struct AssetCell: View {
     let asset: PHAsset
     let size: Int64?
@@ -10,15 +10,17 @@ struct AssetCell: View {
     let compressMark: Double?
     let onTap: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
     @State private var loadedKey: String = ""
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
-    static let thumbnailPixelSize: CGSize = {
-        let scale = UIScreen.main.scale
-        let side = min(400, max(200, Int((UIScreen.main.bounds.width / 3.0) * scale)))
-        return CGSize(width: side, height: side)
-    }()
+    /// 3 列网格在 3x 超视网膜屏下的高清缩略图目标像素（告别已废弃的 UIScreen.main）
+    static let thumbnailPixelSize = CGSize(width: 360, height: 360)
+
+    private var hasBottomBadges: Bool {
+        (asset.mediaType == .video && asset.duration > 0.5) || (size ?? 0) > 0
+    }
 
     var body: some View {
         Button {
@@ -31,9 +33,30 @@ struct AssetCell: View {
                     baseImage
                 }
                 .clipped()
+                .overlay(alignment: .bottom) {
+                    if hasBottomBadges {
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.45)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 36)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     compressBadge
-                        .padding(4)
+                        .padding(5)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if !isSelected && asset.playbackStyle == .livePhoto {
+                        Image(systemName: "livephoto")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(4)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .padding(5)
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     HStack(alignment: .bottom, spacing: 4) {
@@ -41,7 +64,7 @@ struct AssetCell: View {
                         Spacer(minLength: 0)
                         sizeBadge
                     }
-                    .padding(4)
+                    .padding(5)
                 }
                 .overlay {
                     selectionOverlay
@@ -49,10 +72,25 @@ struct AssetCell: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(asset.mediaType == .video ? "视频，\(size.map { Fmt.bytesShort($0) } ?? "")" : "照片，\(size.map { Fmt.bytesShort($0) } ?? "")")
+        .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .task(id: asset.localIdentifier) { loadImage() }
         .onDisappear { cancelRequest() }
+    }
+
+    private var accessibilityText: String {
+        let kindText: String
+        if asset.mediaType == .video {
+            kindText = "视频"
+        } else if asset.playbackStyle == .livePhoto {
+            kindText = "实况照片"
+        } else {
+            kindText = "照片"
+        }
+        if let size, size > 0 {
+            return "\(kindText)，\(Fmt.bytesShort(size))"
+        }
+        return kindText
     }
 
     private var baseImage: some View {
@@ -70,7 +108,6 @@ struct AssetCell: View {
         }
     }
 
-    /// 左上：已压缩标记（ink 深底白字，告别紫角标）
     @ViewBuilder
     private var compressBadge: some View {
         if let mark = compressMark, mark > 0.05 {
@@ -83,29 +120,27 @@ struct AssetCell: View {
         }
     }
 
-    /// 左下：视频时长
     @ViewBuilder
     private var durationBadge: some View {
         if asset.mediaType == .video && asset.duration > 0.5 {
             Text(Fmt.durationShort(asset.duration))
                 .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(Capsule().fill(Color.black.opacity(0.58)))
+                .background(Capsule().fill(Color.black.opacity(0.55)))
         }
     }
 
-    /// 右下：文件大小
     @ViewBuilder
     private var sizeBadge: some View {
         if let size, size > 0 {
             Text(Fmt.bytesShort(size))
                 .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(Capsule().fill(Color.black.opacity(0.58)))
+                .background(Capsule().fill(Color.black.opacity(0.55)))
         }
     }
 
@@ -114,22 +149,24 @@ struct AssetCell: View {
         if isSelected {
             ZStack(alignment: .topTrailing) {
                 Rectangle()
-                    .strokeBorder(Duck.duckYellow, lineWidth: 3)
+                    .fill(Duck.duckYellow.opacity(0.10))
+                    .overlay(Rectangle().strokeBorder(Duck.duckYellow, lineWidth: 3))
                 if let index {
                     Text("\(index)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(Duck.onYellow)
                         .frame(minWidth: 22, minHeight: 22)
                         .padding(.horizontal, index >= 100 ? 4 : 0)
                         .background(Capsule().fill(Duck.duckYellow))
-                        .padding(4)
+                        .padding(5)
                 } else {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(Duck.onYellow, Duck.duckYellow)
-                        .padding(4)
+                        .padding(5)
                 }
             }
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
         }
     }
 

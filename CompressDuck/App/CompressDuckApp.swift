@@ -17,7 +17,6 @@ struct CompressDuckApp: App {
         }
         AlbumChangeWatcher.start()
         registerBackgroundCompress()
-        // 冷启动后台预热共享 fetchResult 与内存缓存（替代此前无人读取的全量快照写盘）
         Task.detached(priority: .utility) {
             MediaLibrary.prewarmLibraryCache()
         }
@@ -35,19 +34,12 @@ struct CompressDuckApp: App {
                 .task {
                     QueueManager.sharedMain = queue
                     queue.modelContext = container.mainContext
-                    let records = (try? container.mainContext.fetch(FetchDescriptor<CompressionRecord>())) ?? []
-                    let protectedPaths = Set(
-                        records
-                            .filter { $0.status == .pending || $0.status == .running || $0.status == .failed }
-                            .compactMap(\.sourceFilePath)
-                            .filter { !$0.isEmpty }
-                    )
-                    CleanupService.cleanLeftovers(excludingPaths: protectedPaths)
+                    CleanupService.cleanLeftovers(in: container.mainContext)
                     queue.resumePendingIfEnabled()
                     ReviewPrompt.maybeRequest(context: container.mainContext)
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .background {
+                    if phase == .background, queue.hasPendingWork {
                         Self.scheduleBackgroundCompress()
                     }
                 }
@@ -62,7 +54,11 @@ struct CompressDuckApp: App {
             forTaskWithIdentifier: "com.compressduck.app.compress",
             using: nil
         ) { task in
-            Self.handleCompressTask(task as! BGProcessingTask, container: container)
+            guard let bgTask = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Self.handleCompressTask(bgTask, container: container)
         }
     }
 
@@ -76,9 +72,7 @@ struct CompressDuckApp: App {
 
     /// 系统给到后台时间时：续压未完成任务，跑完或到期即回报
     static func handleCompressTask(_ task: BGProcessingTask, container: ModelContainer) {
-        scheduleBackgroundCompress()
-
-        let once = Once()
+        let once = AtomicOnce()
         let monitor = Task { @MainActor in
             let queue: QueueManager
             if let existing = QueueManager.sharedMain {
@@ -94,29 +88,19 @@ struct CompressDuckApp: App {
                 if !queue.isRunning { break }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
+            if queue.hasPendingWork {
+                scheduleBackgroundCompress()
+            }
             if once.tryMark() {
                 task.setTaskCompleted(success: true)
             }
         }
         task.expirationHandler = {
             monitor.cancel()
+            scheduleBackgroundCompress()
             if once.tryMark() {
                 task.setTaskCompleted(success: false)
             }
         }
-    }
-}
-
-/// setTaskCompleted 只能调用一次的守卫
-final class Once: @unchecked Sendable {
-    private let lock = NSLock()
-    private var marked = false
-
-    func tryMark() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if marked { return false }
-        marked = true
-        return true
     }
 }

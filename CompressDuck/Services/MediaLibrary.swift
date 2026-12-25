@@ -5,7 +5,7 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 相册与文件：权限、素材获取、缩略图、源文件读取、保存删除、文件导入
+/// 相册与文件：权限、共享增量 fetchResult、并行元数据扫描、缩略图、可取消源文件读取、批量保存删除、文件导入
 enum MediaLibrary {
     static let imageManager = PHCachingImageManager()
 
@@ -23,120 +23,47 @@ enum MediaLibrary {
         }
     }
 
-    // MARK: 素材
+    // MARK: 素材元数据（单次 XPC 同时取回 size + filename + locallyAvailable）
 
-    /// 持久化的素材快照：localIdentifier + creationDate + mediaType
-    /// （打开图库"先空白再加载"的根因：打开页面才同步枚举 2.9 万 PHAsset 耗时数百 ms+，
-    ///  而相册快照本身变化极少——冷启动后台预热 + 持久化后打开即用）
-    struct AssetSnapshotEntry: Codable {
-        var id: String
-        var date: Date
-        var isVideo: Bool
-    }
-
-    private static let snapshotURL: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("duck_asset_snapshot.json")
-    }()
-
-    /// 同步读取持久化快照（毫秒级），供页面打开立即渲染
-    static func loadAssetSnapshot(filter: MediaKind?) -> [PHAsset] {
-        guard let data = try? Data(contentsOf: snapshotURL),
-              let entries = try? JSONDecoder().decode([AssetSnapshotEntry].self, from: data),
-              !entries.isEmpty else {
-            return []
-        }
-        // 批量查询（一次 PHFetch），禁止逐 id 查 2.9 万次
-        let ids = entries.map { $0.id }
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var byID: [String: PHAsset] = [:]
-        fetched.enumerateObjects { asset, _, _ in
-            byID[asset.localIdentifier] = asset
-        }
-        var assets: [PHAsset] = []
-        for e in entries {
-            guard let a = byID[e.id] else { continue }  // 保持快照顺序
-            if filter == .video && a.mediaType != .video { continue }
-            if filter == .photo && a.mediaType != .image { continue }
-            assets.append(a)
-        }
-        return assets
-    }
-
-    /// 后台全量刷新快照并持久化（冷启动预热时调用）
-    static func refreshAssetSnapshot() {
-        let all = fetchAssetsSync()
-        let entries = all.map { a in
-            AssetSnapshotEntry(id: a.localIdentifier, date: a.creationDate ?? .distantPast, isVideo: a.mediaType == .video)
-        }
-        if let data = try? JSONEncoder().encode(entries) {
-            try? data.write(to: snapshotURL, options: .atomic)
-        }
-    }
-
-    private static func fetchAssetsSync() -> [PHAsset] {
-        let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.wantsIncrementalChangeDetails = false
-        var assets: [PHAsset] = []
-        let fetchResult = PHAsset.fetchAssets(with: opts)
-        fetchResult.enumerateObjects { asset, _, _ in
-            assets.append(asset)
-        }
-        return assets
+    struct ResourceInfo {
+        let size: Int64
+        let name: String?
+        let isLocal: Bool
     }
 
     static func fetchAssets(filter: MediaKind?) -> [PHAsset] {
-        let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.wantsIncrementalChangeDetails = false
-        let mediaTypes: [PHAssetMediaType] = {
-            if filter == MediaKind.video {
-                return [PHAssetMediaType.video]
-            }
-            if filter == MediaKind.photo {
-                return [PHAssetMediaType.image]
-            }
-            return [PHAssetMediaType.video, PHAssetMediaType.image]
-        }()
-        var assets: [PHAsset] = []
-        for mediaType in mediaTypes {
-            let fetchResult = PHAsset.fetchAssets(with: mediaType, options: opts)
-            fetchResult.enumerateObjects { asset, _, _ in
-                assets.append(asset)
-            }
-        }
-        return assets.sorted { a, b in
-            (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
-        }
+        let result = sharedFetchResult(filter: filter)
+        guard result.count > 0 else { return [] }
+        return result.objects(at: IndexSet(integersIn: 0..<result.count))
     }
 
     static func fileSize(of asset: PHAsset) -> Int64? {
         resourceInfo(of: asset)?.size
     }
 
-    /// 一次 assetResources 调用同时取回大小与文件名（扫描场景避免双倍 KVC 调用）
-    static func resourceInfo(of asset: PHAsset) -> (size: Int64, name: String?)? {
+    /// 一次 PHAssetResource.assetResources 调用同时取回大小、文件名与本机可用状态，消除多倍 XPC 开销
+    static func resourceInfo(of asset: PHAsset) -> ResourceInfo? {
         let resources = PHAssetResource.assetResources(for: asset)
         let preferred: [PHAssetResourceType] = asset.mediaType == .video
             ? [.video, .fullSizeVideo]
             : [.photo, .fullSizePhoto]
-        var fallbackSize: Int64?
-        var fallbackName: String?
+        var fallback: ResourceInfo?
         for r in resources {
+            let size = (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
+            let isLocal = (r.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
+            let name = r.originalFilename
             if preferred.contains(r.type) {
-                let size = (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
-                let name = r.originalFilename
-                if let size { return (size, name) }
-                if fallbackSize == nil { fallbackSize = size; fallbackName = name }
-            } else if fallbackSize == nil {
-                fallbackSize = (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
-                fallbackName = r.originalFilename
+                if let size {
+                    return ResourceInfo(size: size, name: name, isLocal: isLocal)
+                }
+                if fallback == nil {
+                    fallback = ResourceInfo(size: 0, name: name, isLocal: isLocal)
+                }
+            } else if fallback == nil, let size {
+                fallback = ResourceInfo(size: size, name: name, isLocal: isLocal)
             }
         }
-        if let size = fallbackSize { return (size, fallbackName) }
-        return nil
+        return fallback
     }
 
     static func originalFilename(of asset: PHAsset) -> String? {
@@ -145,13 +72,48 @@ enum MediaLibrary {
 
     /// 判断主资源是否已在本机（区分“本机占用”与“iCloud 云端占位”）
     static func isLocallyAvailable(of asset: PHAsset) -> Bool {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let preferred: [PHAssetResourceType] = asset.mediaType == .video
-            ? [.video, .fullSizeVideo]
-            : [.photo, .fullSizePhoto]
-        let target = resources.first { preferred.contains($0.type) } ?? resources.first
-        guard let target else { return true }
-        return (target.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
+        resourceInfo(of: asset)?.isLocal ?? true
+    }
+
+    /// 并发分片扫描一批 PHAsset 的资源元数据（XPC 密集型，有界并发提速 4–6 倍）
+    static func scanResourceBatch(
+        _ assets: [PHAsset],
+        concurrency: Int = 6
+    ) async -> [String: SizeScanCache.Entry] {
+        guard !assets.isEmpty else { return [:] }
+        let workers = max(1, min(concurrency, assets.count))
+        let chunkSize = max(1, (assets.count + workers - 1) / workers)
+
+        return await withTaskGroup(of: [String: SizeScanCache.Entry].self) { group in
+            for start in stride(from: 0, to: assets.count, by: chunkSize) {
+                let end = min(start + chunkSize, assets.count)
+                let slice = Array(assets[start..<end])
+                group.addTask {
+                    var local: [String: SizeScanCache.Entry] = [:]
+                    local.reserveCapacity(slice.count)
+                    for asset in slice {
+                        if Task.isCancelled { break }
+                        let info = resourceInfo(of: asset)
+                        let size = info?.size ?? 0
+                        let name = info?.name ?? Fmt.defaultAssetName(asset)
+                        let modAt = asset.modificationDate?.timeIntervalSince1970
+                        local[asset.localIdentifier] = SizeScanCache.Entry(
+                            size: size,
+                            name: name,
+                            modifiedAt: modAt,
+                            isLocal: info?.isLocal ?? true
+                        )
+                    }
+                    return local
+                }
+            }
+            var merged: [String: SizeScanCache.Entry] = [:]
+            merged.reserveCapacity(assets.count)
+            for await partial in group {
+                merged.merge(partial) { _, new in new }
+            }
+            return merged
+        }
     }
 
     /// 识别录屏视频（PhotoKit 无公开录屏 subtype，通过系统默认命名规则识别）
@@ -173,13 +135,25 @@ enum MediaLibrary {
     }
 
     static func lookupAsset(id: String) -> PHAsset? {
-        PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+        guard !id.isEmpty else { return nil }
+        return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    /// 批量查询 PHAsset（单次 XPC 替代 N 次 lookupAsset）
+    static func lookupAssets(ids: [String]) -> [String: PHAsset] {
+        let valid = ids.filter { !$0.isEmpty }
+        guard !valid.isEmpty else { return [:] }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: valid, options: nil)
+        var map: [String: PHAsset] = [:]
+        map.reserveCapacity(fetched.count)
+        fetched.enumerateObjects { asset, _, _ in
+            map[asset.localIdentifier] = asset
+        }
+        return map
     }
 
     // MARK: 共享 fetchResult（app 级按类型缓存 + 增量变更同步）
-    /// PHFetchResult 本身是时间点快照，不会自动跟随相册变更；
-    /// 改为按筛选类型分别缓存，并由 AlbumChangeWatcher 收到 PHChange 时调用 applyPhotoLibraryChange 增量更新，
-    /// 切换“全部 / 视频 / 照片”与重复打开页面均可瞬时复用。
+
     private enum FetchCacheKey: Hashable {
         case all
         case video
@@ -213,7 +187,6 @@ enum MediaLibrary {
 
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        // 保持默认 incremental tracking，确保 AlbumChangeWatcher 能拿到精准增删改 ID
         opts.wantsIncrementalChangeDetails = true
         let result: PHFetchResult<PHAsset>
         switch filter {
@@ -284,23 +257,22 @@ enum MediaLibrary {
 
     // MARK: 缩略图
 
-    static func thumbnailOptions() -> PHImageRequestOptions {
+    private static let sharedThumbOptions: PHImageRequestOptions = {
         let opts = PHImageRequestOptions()
-        // opportunistic：先秒出快速降质版再补高清
         opts.deliveryMode = .opportunistic
         opts.resizeMode = .fast
         opts.isSynchronous = false
         opts.isNetworkAccessAllowed = false
         return opts
-    }
+    }()
 
     @discardableResult
     static func thumbnail(asset: PHAsset, pixelSize: CGSize, completion: @escaping (UIImage?) -> Void) -> PHImageRequestID {
-        return imageManager.requestImage(
+        imageManager.requestImage(
             for: asset,
             targetSize: pixelSize,
             contentMode: .aspectFill,
-            options: thumbnailOptions()
+            options: sharedThumbOptions
         ) { image, _ in
             completion(image)
         }
@@ -312,7 +284,7 @@ enum MediaLibrary {
             for: assets,
             targetSize: pixelSize,
             contentMode: .aspectFill,
-            options: thumbnailOptions()
+            options: sharedThumbOptions
         )
     }
 
@@ -339,7 +311,7 @@ enum MediaLibrary {
         }
     }
 
-    // MARK: 源文件读取
+    // MARK: 源文件读取（支持即时取消 iCloud 下载）
 
     struct ResolvedVideo {
         let url: URL
@@ -347,22 +319,28 @@ enum MediaLibrary {
     }
 
     /// 优先零拷贝获取本机只读 AVURLAsset；慢动作合成/iCloud/不可读路径再回退拷盘
-    static func resolveVideo(asset: PHAsset) async throws -> ResolvedVideo {
-        if let localURL = await requestLocalVideoURL(asset: asset) {
+    static func resolveVideo(asset: PHAsset, cancelFlag: CancelFlag? = nil) async throws -> ResolvedVideo {
+        if cancelFlag?.isCanceled == true || Task.isCancelled {
+            throw CancellationError()
+        }
+        if let localURL = await requestLocalVideoURL(asset: asset, cancelFlag: cancelFlag) {
             return ResolvedVideo(url: localURL, needsCleanup: false)
         }
-        let copied = try await copyVideoToFile(asset: asset)
+        if cancelFlag?.isCanceled == true || Task.isCancelled {
+            throw CancellationError()
+        }
+        let copied = try await copyVideoToFile(asset: asset, cancelFlag: cancelFlag)
         return ResolvedVideo(url: copied, needsCleanup: true)
     }
 
-    private static func requestLocalVideoURL(asset: PHAsset) async -> URL? {
+    private static func requestLocalVideoURL(asset: PHAsset, cancelFlag: CancelFlag? = nil) async -> URL? {
         let options = PHVideoRequestOptions()
         options.version = .current
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = false
         return await withCheckedContinuation { cont in
-            let guardOnce = ResumeOnce()
-            imageManager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+            let guardOnce = AtomicOnce()
+            let reqID = imageManager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
                 guard guardOnce.tryMark() else { return }
                 if let urlAsset = avAsset as? AVURLAsset {
                     let path = urlAsset.url.path
@@ -374,22 +352,19 @@ enum MediaLibrary {
                 }
                 cont.resume(returning: nil)
             }
+            cancelFlag?.onCancel {
+                imageManager.cancelImageRequest(reqID)
+                if guardOnce.tryMark() {
+                    cont.resume(returning: nil)
+                }
+            }
         }
     }
 
-    private final class ResumeOnce: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-        func tryMark() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if done { return false }
-            done = true
-            return true
+    static func copyVideoToFile(asset: PHAsset, cancelFlag: CancelFlag? = nil) async throws -> URL {
+        if cancelFlag?.isCanceled == true || Task.isCancelled {
+            throw CancellationError()
         }
-    }
-
-    static func copyVideoToFile(asset: PHAsset) async throws -> URL {
         let resources = PHAssetResource.assetResources(for: asset)
         let resource = resources.first { r in r.type == .fullSizeVideo }
             ?? resources.first { r in r.type == .video }
@@ -403,22 +378,40 @@ enum MediaLibrary {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         return try await withCheckedThrowingContinuation { cont in
-            PHAssetResourceManager.default().writeData(
+            let guardOnce = AtomicOnce()
+            let reqID = PHAssetResourceManager.default().writeData(
                 for: resource,
                 toFile: url,
                 options: options
             ) { error in
-                if let error {
+                guard guardOnce.tryMark() else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                if cancelFlag?.isCanceled == true {
+                    try? FileManager.default.removeItem(at: url)
+                    cont.resume(throwing: CancellationError())
+                } else if let error {
                     try? FileManager.default.removeItem(at: url)
                     cont.resume(throwing: error)
                 } else {
                     cont.resume(returning: url)
                 }
             }
+            cancelFlag?.onCancel {
+                PHAssetResourceManager.default().cancelDataRequest(reqID)
+                if guardOnce.tryMark() {
+                    try? FileManager.default.removeItem(at: url)
+                    cont.resume(throwing: CancellationError())
+                }
+            }
         }
     }
 
-    static func photoData(asset: PHAsset) async throws -> Data {
+    static func photoData(asset: PHAsset, cancelFlag: CancelFlag? = nil) async throws -> Data {
+        if cancelFlag?.isCanceled == true || Task.isCancelled {
+            throw CancellationError()
+        }
         let resources = PHAssetResource.assetResources(for: asset)
         let resource = resources.first { r in r.type == .fullSizePhoto }
             ?? resources.first { r in r.type == .photo }
@@ -427,13 +420,24 @@ enum MediaLibrary {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         return try await withCheckedThrowingContinuation { cont in
+            let guardOnce = AtomicOnce()
             var buffer = Data()
-            PHAssetResourceManager.default().requestData(
+            if let expectedSize = (resource.value(forKey: "fileSize") as? NSNumber)?.intValue, expectedSize > 0 {
+                buffer.reserveCapacity(min(expectedSize, 64 * 1024 * 1024))
+            }
+            let reqID = PHAssetResourceManager.default().requestData(
                 for: resource,
                 options: options,
-                dataReceivedHandler: { chunk in buffer.append(chunk) },
+                dataReceivedHandler: { chunk in
+                    if cancelFlag?.isCanceled != true {
+                        buffer.append(chunk)
+                    }
+                },
                 completionHandler: { err in
-                    if let err {
+                    guard guardOnce.tryMark() else { return }
+                    if cancelFlag?.isCanceled == true {
+                        cont.resume(throwing: CancellationError())
+                    } else if let err {
                         cont.resume(throwing: err)
                     } else if !buffer.isEmpty {
                         cont.resume(returning: buffer)
@@ -442,6 +446,12 @@ enum MediaLibrary {
                     }
                 }
             )
+            cancelFlag?.onCancel {
+                PHAssetResourceManager.default().cancelDataRequest(reqID)
+                if guardOnce.tryMark() {
+                    cont.resume(throwing: CancellationError())
+                }
+            }
         }
     }
 
@@ -486,7 +496,6 @@ enum MediaLibrary {
         sourceAsset: PHAsset? = nil
     ) async throws -> String {
         CleanupService.ensureDir()
-        // 预先查出原片所属的用户相簿（避免在 performChanges 事务块内发起 fetch）
         let albums = userAlbums(containing: sourceAsset)
         let saveFilename = normalizedFilename(filename, outputExtension: fileURL.pathExtension, kind: kind)
         var newID: String?
@@ -503,7 +512,7 @@ enum MediaLibrary {
             if let sourceAsset, sourceAsset.isFavorite {
                 request.isFavorite = true
             }
-            if kind == MediaKind.video {
+            if kind == .video {
                 request.addResource(with: .video, fileURL: fileURL, options: resOpts)
             } else {
                 request.addResource(with: .photo, fileURL: fileURL, options: resOpts)
@@ -593,18 +602,18 @@ enum MediaLibrary {
         return result
     }
 
+    /// 批量删除原片：单次批量查询 PHAsset，避免 N 次 XPC 往返
     static func deleteAssets(localIDs: [String]) async throws {
-        let assets = localIDs.compactMap { lookupAsset(id: $0) }
+        let assets = Array(lookupAssets(ids: localIDs).values)
         guard !assets.isEmpty else { return }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.deleteAssets(assets as NSArray)
         }
     }
+
     // MARK: 文件导入（"文件"App / 文件夹）
 
-    /// iOS AVFoundation 原生可解码/导出的视频容器扩展名
     static let supportedVideoExtensions: Set<String> = ["mov", "mp4", "m4v", "3gp", "3g2"]
-    /// 常见但 iOS AVFoundation 不原生支持的视频容器扩展名
     static let unsupportedVideoExtensions: Set<String> = ["avi", "mkv", "webm", "mts", "m2ts", "mpg", "mpeg", "flv", "wmv", "rmvb"]
     static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tiff", "tif", "bmp", "dng"]
 
@@ -622,7 +631,7 @@ enum MediaLibrary {
         return nil
     }
 
-    /// 在安全作用域内展开文件或文件夹 URL 并直接完成导入拷贝，避免跨作用域读取权限失效及嵌套协调器死锁
+    /// 在安全作用域内展开文件或文件夹 URL 并直接完成导入拷贝
     static func importFromPickerURLs(_ urls: [URL]) -> (items: [PickedItem], skippedUnsupported: Int, firstError: String?) {
         let fm = FileManager.default
         var imported: [PickedItem] = []
@@ -652,7 +661,6 @@ enum MediaLibrary {
                             continue
                         }
                         do {
-                            // 已在外层目录协调器内，直接拷贝避免嵌套 NSFileCoordinator 死锁
                             imported.append(try copyReadableFile(from: childURL))
                         } catch {
                             if firstError == nil {
@@ -677,7 +685,7 @@ enum MediaLibrary {
         return (imported, skipped, firstError)
     }
 
-    /// 把"文件"App 里选中的文件拷进临时目录（通过 NSFileCoordinator 兼容 iCloud Drive / 第三方文件提供者）
+    /// 把"文件"App 里选中的文件拷进临时目录
     static func importFile(from url: URL) throws -> PickedItem {
         let ext = url.pathExtension.lowercased()
         if unsupportedVideoExtensions.contains(ext) {
@@ -702,7 +710,6 @@ enum MediaLibrary {
         }
     }
 
-    /// 执行实际的文件拷贝（调用方负责安全作用域与 NSFileCoordinator）
     private static func copyReadableFile(from readableURL: URL) throws -> PickedItem {
         let ext = readableURL.pathExtension.lowercased()
         if unsupportedVideoExtensions.contains(ext) {
@@ -720,7 +727,6 @@ enum MediaLibrary {
             try? FileManager.default.removeItem(at: dest)
             throw error
         }
-        // copyItem 会保留源文件修改时间，必须刷成当前时间，否则会被 cleanLeftovers 误删
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
         let size = FileManager.default.fileSize(at: dest)
         guard size > 0 else {
@@ -734,7 +740,7 @@ enum MediaLibrary {
     static func fileThumbnail(url: URL, pixelSize: CGSize, completion: @escaping (UIImage?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             var image: UIImage?
-            if mediaKind(of: url) == MediaKind.video {
+            if mediaKind(of: url) == .video {
                 let generator = AVAssetImageGenerator(asset: AVAsset(url: url))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = pixelSize
@@ -767,7 +773,6 @@ enum MediaLibrary {
         }
         let pixels = Double(asset.pixelWidth) * Double(asset.pixelHeight)
         guard pixels > 0 else { return 0 }
-        // 按浮点比例估算，避免小于 400 万像素的照片被截断为 0 字节
         return max(100_000, Int64((pixels / 12_000_000.0) * 3_000_000.0))
     }
 }

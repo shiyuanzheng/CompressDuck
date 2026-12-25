@@ -15,12 +15,13 @@ struct HistoryView: View {
     private var records: [CompressionRecord]
 
     var body: some View {
+        let stats = RecordStats(records: records)
         NavigationStack {
             Group {
                 if records.isEmpty {
                     emptyView
                 } else {
-                    list
+                    list(stats: stats)
                 }
             }
             .navigationTitle("历史记录")
@@ -44,60 +45,37 @@ struct HistoryView: View {
     }
 
     private var emptyView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(Duck.muted)
+        VStack(spacing: 14) {
+            Image("DuckEmpty")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 200)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             Text("还没有记录")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(Duck.ink)
-            Text("去压缩第一个视频或照片试试")
+            Text("去压缩第一个视频或照片，看看能腾出多少空间")
                 .font(.subheadline)
                 .foregroundStyle(Duck.muted)
         }
+        .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var doneRecords: [CompressionRecord] {
-        records.filter { r in r.status == .done }
-    }
-
-    private var totalFreed: Int64 {
-        doneRecords.reduce(Int64(0)) { acc, r in acc + r.savedBytes }
-    }
-
-    private var totalInput: Int64 {
-        doneRecords.reduce(Int64(0)) { acc, r in acc + r.inputBytes }
-    }
-
-    private var pendingDeleteRecords: [CompressionRecord] {
-        doneRecords.filter { r in
-            !r.replacedOriginal
-                && r.outputAssetLocalID != nil
-                && !r.assetLocalID.isEmpty
-        }
-    }
-
-    private var pendingDeleteBytes: Int64 {
-        pendingDeleteRecords.reduce(Int64(0)) { acc, r in acc + r.savedBytes }
-    }
-
-    private var visibleRecords: [CompressionRecord] {
-        onlyPendingDelete ? pendingDeleteRecords : records
-    }
-
-    private var list: some View {
-        List {
+    private func list(stats: RecordStats) -> some View {
+        let visibleRecords = onlyPendingDelete ? stats.pendingDeleteRecords : records
+        let chart = weeklyChart
+        return List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("累计腾出")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Duck.muted)
-                    Text(Fmt.bytes(totalFreed))
+                    Text(Fmt.bytes(stats.totalFreed))
                         .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(Duck.ink)
                     DuckBaseline()
-                    Text("共 \(doneRecords.count) 个文件，平均省 \(avgText)")
+                    Text("共 \(stats.doneCount) 个文件，平均省 \(stats.avgSaving.map(Fmt.percent) ?? "0%")")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(Duck.muted)
                 }
@@ -107,9 +85,9 @@ struct HistoryView: View {
                 .listRowSeparatorTint(Duck.hairline)
             }
 
-            if !pendingDeleteRecords.isEmpty {
+            if !stats.pendingDeleteRecords.isEmpty {
                 Section {
-                    pendingDeleteCard
+                    pendingDeleteCard(stats: stats)
                         .listRowBackground(Duck.surface)
                         .listRowSeparatorTint(Duck.hairline)
                 }
@@ -128,39 +106,50 @@ struct HistoryView: View {
                 }
             }
 
-            Section("每周腾出空间") {
-                if weeklyChart.weeks.contains(where: { $0.value > 0 }) {
-                    let latestLabel = weeklyChart.weeks.last?.label
-                    Chart(weeklyChart.weeks, id: \.label) { item in
-                        BarMark(
-                            x: .value("周", item.label),
-                            y: .value("节省", item.value)
-                        )
-                        .foregroundStyle(item.label == latestLabel ? Duck.duckYellow : Duck.primary.opacity(0.45))
-                        .cornerRadius(4)
-                    }
-                    .chartYAxis {
-                        AxisMarks(position: .leading) { _ in
-                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                                .foregroundStyle(Duck.hairline)
-                            AxisValueLabel()
+            Section {
+                if chart.totalBytes > 0 {
+                    let latestLabel = chart.weeks.last?.label
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("近 8 周共腾出")
+                                .font(.caption)
+                                .foregroundStyle(Duck.muted)
+                            Spacer()
+                            Text(Fmt.bytes(chart.totalBytes))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Duck.ink)
+                        }
+                        Chart(chart.weeks, id: \.label) { item in
+                            BarMark(
+                                x: .value("周", item.label),
+                                y: .value("节省", item.value)
+                            )
+                            .foregroundStyle(item.label == latestLabel ? Duck.duckYellow : Duck.primary.opacity(0.45))
+                            .cornerRadius(4)
+                        }
+                        .chartYAxis {
+                            AxisMarks(position: .leading) { _ in
+                                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                                    .foregroundStyle(Duck.hairline)
+                                AxisValueLabel()
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(Duck.muted)
+                            }
+                        }
+                        .chartXAxis {
+                            AxisMarks { _ in
+                                AxisValueLabel()
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(Duck.muted)
+                            }
+                        }
+                        .chartYAxisLabel {
+                            Text(chart.unit)
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Duck.muted)
                         }
+                        .frame(height: 156)
                     }
-                    .chartXAxis {
-                        AxisMarks { _ in
-                            AxisValueLabel()
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Duck.muted)
-                        }
-                    }
-                    .chartYAxisLabel {
-                        Text(weeklyChart.unit)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Duck.muted)
-                    }
-                    .frame(height: 160)
                     .padding(.vertical, 4)
                     .listRowBackground(Duck.surface)
                     .listRowSeparatorTint(Duck.hairline)
@@ -171,9 +160,11 @@ struct HistoryView: View {
                         .listRowBackground(Duck.surface)
                         .listRowSeparatorTint(Duck.hairline)
                 }
+            } header: {
+                Text("每周腾出空间")
             }
 
-            ForEach(groups, id: \.key) { g in
+            ForEach(grouped(visibleRecords), id: \.key) { g in
                 Section(g.key) {
                     ForEach(g.items) { r in
                         RecordRow(record: r, showsBackground: false)
@@ -222,8 +213,6 @@ struct HistoryView: View {
         .background(Duck.paper.ignoresSafeArea())
     }
 
-    // MARK: 重选文件（中断恢复：failed 且 sourceGone 的记录）
-
     private func handleRetryImport(_ result: Result<[URL], Error>) {
         guard let record = retryRecord else { return }
         switch result {
@@ -232,14 +221,11 @@ struct HistoryView: View {
             Task.detached(priority: .userInitiated) {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer {
-                    if scoped {
-                        url.stopAccessingSecurityScopedResource()
-                    }
+                    if scoped { url.stopAccessingSecurityScopedResource() }
                 }
                 do {
                     let item = try MediaLibrary.importFile(from: url)
                     await MainActor.run {
-                        // 清空原相册 ID，避免后续误将其当作相册素材触发"替换原片"删除
                         record.assetLocalID = ""
                         record.sourceFilePath = item.fileURL?.path
                         record.inputBytes = item.size
@@ -260,35 +246,31 @@ struct HistoryView: View {
         }
     }
 
-    private var avgText: String {
-        guard totalInput > 0 else { return "0%" }
-        let ratio = Double(totalFreed) / Double(totalInput)
-        return Fmt.percent(ratio)
-    }
-
-    /// 周节省量：单位自适应（峰值 <500MB 用 MB，否则 GB），断档周补 0
-    private var weeklyChart: (weeks: [(label: String, value: Double)], unit: String) {
+    private var weeklyChart: (weeks: [(label: String, value: Double)], unit: String, totalBytes: Int64) {
         let cal = Calendar.current
+        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return ([], "MB", 0) }
         var buckets: [Date: Int64] = [:]
-        for r in doneRecords {
+        for r in records where r.status == .done {
             let weekStart = cal.dateInterval(of: .weekOfYear, for: r.createdAt)?.start ?? r.createdAt
             buckets[weekStart, default: 0] += r.savedBytes
         }
-        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start else { return ([], "MB") }
         let weeks = (0..<8).reversed().compactMap { w -> (date: Date, bytes: Int64)? in
             guard let start = cal.date(byAdding: .weekOfYear, value: -w, to: thisWeek) else { return nil }
             return (start, buckets[start] ?? 0)
         }
+        let total = weeks.reduce(Int64(0)) { $0 + $1.bytes }
         let useGB = (weeks.map(\.bytes).max() ?? 0) >= 500_000_000
         let unit = useGB ? "GB" : "MB"
         let weeksScaled = weeks.map { week in
-            (label: week.date.formatted(.dateTime.month().day()),
-             value: useGB ? Double(week.bytes) / 1_000_000_000.0 : Double(week.bytes) / 1_000_000.0)
+            (
+                label: week.date.formatted(.dateTime.month().day()),
+                value: useGB ? Double(week.bytes) / 1_000_000_000.0 : Double(week.bytes) / 1_000_000.0
+            )
         }
-        return (weeksScaled, unit)
+        return (weeksScaled, unit, total)
     }
 
-    private var pendingDeleteCard: some View {
+    private func pendingDeleteCard(stats: RecordStats) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("待删原片", systemImage: "trash.circle")
@@ -296,23 +278,24 @@ struct HistoryView: View {
                     .foregroundStyle(Duck.ink)
                 Spacer()
                 Button(onlyPendingDelete ? "显示全部" : "仅看这些") {
+                    DuckFeedback.selection()
                     onlyPendingDelete.toggle()
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Duck.accent)
             }
-            Text("有 \(pendingDeleteRecords.count) 个已压缩原片尚未删除，删掉可再腾出 \(Fmt.bytes(pendingDeleteBytes))。")
+            Text("有 \(stats.pendingDeleteRecords.count) 个已压缩原片尚未删除，删掉可再腾出 \(Fmt.bytes(stats.pendingDeleteBytes))。")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(Duck.muted)
             Button {
-                Task { await deleteOriginals(for: pendingDeleteRecords) }
+                Task { await deleteOriginals(for: stats.pendingDeleteRecords) }
             } label: {
                 HStack(spacing: 8) {
                     if isDeletingOriginals {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isDeletingOriginals ? "等待系统确认" : "批量删除 \(pendingDeleteRecords.count) 个原片")
+                    Text(isDeletingOriginals ? "等待系统确认" : "批量删除 \(stats.pendingDeleteRecords.count) 个原片")
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                 }
                 .frame(maxWidth: .infinity)
@@ -326,22 +309,30 @@ struct HistoryView: View {
         .padding(.vertical, 4)
     }
 
+    /// 批量删除原片：单次批量查询 PHAsset（替代 2N 次逐条 lookupAsset）
     private func deleteOriginals(for targets: [CompressionRecord]) async {
         guard !targets.isEmpty, !isDeletingOriginals else { return }
         isDeletingOriginals = true
         defer { isDeletingOriginals = false }
-        let existingTargets = targets.filter { MediaLibrary.lookupAsset(id: $0.assetLocalID) != nil }
-        let goneTargets = targets.filter { MediaLibrary.lookupAsset(id: $0.assetLocalID) == nil }
-        if !goneTargets.isEmpty {
-            for r in goneTargets {
+
+        let existingMap = MediaLibrary.lookupAssets(ids: targets.map(\.assetLocalID))
+        var existingTargets: [CompressionRecord] = []
+        var goneCount = 0
+        for r in targets {
+            if existingMap[r.assetLocalID] != nil {
+                existingTargets.append(r)
+            } else {
                 r.replacedOriginal = true
+                goneCount += 1
             }
+        }
+        if goneCount > 0 {
             try? modelContext.save()
         }
         guard !existingTargets.isEmpty else { return }
-        let ids = existingTargets.map(\.assetLocalID)
+
         do {
-            try await MediaLibrary.deleteAssets(localIDs: ids)
+            try await MediaLibrary.deleteAssets(localIDs: existingTargets.map(\.assetLocalID))
             var freedSum: Int64 = 0
             for r in existingTargets {
                 r.replacedOriginal = true
@@ -350,23 +341,20 @@ struct HistoryView: View {
             recentlyDeletedCount += existingTargets.count
             recentlyDeletedBytes += freedSum
             try? modelContext.save()
-            if onlyPendingDelete && pendingDeleteRecords.isEmpty {
+            if onlyPendingDelete && RecordStats(records: records).pendingDeleteRecords.isEmpty {
                 onlyPendingDelete = false
             }
         } catch {
-            // 用户在系统确认框取消：保持原片状态不变
+            // 用户取消系统确认框：保持原片状态不变
         }
     }
 
-    private var groups: [(key: String, items: [CompressionRecord])] {
+    private func grouped(_ items: [CompressionRecord]) -> [(key: String, items: [CompressionRecord])] {
         let cal = Calendar.current
-        let byDay = Dictionary(grouping: visibleRecords) { r in
-            cal.startOfDay(for: r.createdAt)
-        }
-        let days = byDay.keys.sorted { a, b in a > b }
-        return days.map { day in
-            let items = (byDay[day] ?? []).sorted { a, b in a.createdAt > b.createdAt }
-            return (key: dayTitle(day), items: items)
+        let byDay = Dictionary(grouping: items) { cal.startOfDay(for: $0.createdAt) }
+        return byDay.keys.sorted(by: >).map { day in
+            let dayItems = (byDay[day] ?? []).sorted { $0.createdAt > $1.createdAt }
+            return (key: dayTitle(day), items: dayItems)
         }
     }
 

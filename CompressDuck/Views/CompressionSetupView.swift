@@ -15,8 +15,7 @@ struct CompressionSetupView: View {
         case targetSize
         var id: String { rawValue }
         var title: String {
-            if self == .quality { return "画质优先" }
-            return "体积优先"
+            self == .quality ? "画质优先" : "体积优先"
         }
     }
 
@@ -64,6 +63,18 @@ struct CompressionSetupView: View {
         }
 
         var format: OutputFormat { .hevc }
+
+        /// medium 档位本身上限即 1080p，因此 (medium, original) 与 (medium, f1080) 等效
+        func matches(tier: QualityTier, cap: ResolutionCap, format: OutputFormat) -> Bool {
+            guard self.tier == tier && self.format == format else { return false }
+            if self == .balanced1080 {
+                return cap == .f1080 || cap == .original
+            }
+            if self == .maxSpace720 {
+                return cap == .f720 || cap == .original
+            }
+            return self.cap == cap
+        }
     }
 
     private struct TargetOption: Identifiable {
@@ -78,56 +89,47 @@ struct CompressionSetupView: View {
     @State private var format: OutputFormat = CompressionSetupView.initialFormat()
     @State private var audio: AudioOption = CompressionSetupView.initialAudio()
     @State private var fps: FpsCap = CompressionSetupView.initialFps()
+    @State private var preserveHDR: Bool = CompressionSetupView.initialPreserveHDR()
     @State private var targetBytes: Int64 = 25 * 1024 * 1024
     @State private var photoQualityOverride: Double?
     @State private var advancedExpanded = false
     @State private var saveAsDefault = false
     @State private var isStarting = false
 
-    private var hasVideos: Bool {
-        items.contains { $0.kind == .video }
-    }
-
-    private var hasPhotos: Bool {
-        items.contains { $0.kind == .photo }
-    }
-
-    private var livePhotoCount: Int {
-        items.filter { $0.isLivePhoto }.count
-    }
+    private var hasVideos: Bool { items.contains { $0.kind == .video } }
+    private var hasPhotos: Bool { items.contains { $0.kind == .photo } }
+    private var livePhotoCount: Int { items.filter(\.isLivePhoto).count }
 
     private var activePreset: ScenarioPreset? {
         guard mode == .quality, photoQualityOverride == nil, audio == .keep, fps == .original else {
             return nil
         }
-        return ScenarioPreset.allCases.first { p in
-            p.tier == tier && p.cap == cap && p.format == format
-        }
+        return ScenarioPreset.allCases.first { $0.matches(tier: tier, cap: cap, format: format) }
     }
 
     private static func initialTier() -> QualityTier {
-        let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultTier) ?? ""
-        return QualityTier(rawValue: raw) ?? .medium
+        QualityTier(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.defaultTier) ?? "") ?? .medium
     }
     private static func initialCap() -> ResolutionCap {
-        let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultCap) ?? ""
-        return ResolutionCap(rawValue: raw) ?? .original
+        ResolutionCap(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.defaultCap) ?? "") ?? .original
     }
     private static func initialFormat() -> OutputFormat {
-        let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultFormat) ?? ""
-        return OutputFormat(rawValue: raw) ?? .hevc
+        OutputFormat(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.defaultFormat) ?? "") ?? .hevc
     }
     private static func initialAudio() -> AudioOption {
-        let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultAudio) ?? ""
-        return AudioOption(rawValue: raw) ?? .keep
+        AudioOption(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.defaultAudio) ?? "") ?? .keep
     }
     private static func initialFps() -> FpsCap {
-        let raw = UserDefaults.standard.string(forKey: SettingsKeys.defaultFps) ?? ""
-        return FpsCap(rawValue: raw) ?? .original
+        FpsCap(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.defaultFps) ?? "") ?? .original
+    }
+    private static func initialPreserveHDR() -> Bool {
+        UserDefaults.standard.object(forKey: SettingsKeys.preserveHDR) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: SettingsKeys.preserveHDR)
     }
 
     private var totalInput: Int64 {
-        items.reduce(Int64(0)) { acc, p in acc + p.size }
+        items.reduce(Int64(0)) { $0 + $1.size }
     }
 
     private var hasUnknownSizes: Bool {
@@ -142,7 +144,8 @@ struct CompressionSetupView: View {
             audio: audio,
             fps: fps,
             targetVideoBytes: mode == .targetSize ? targetBytes : nil,
-            photoQualityOverride: photoQualityOverride
+            photoQualityOverride: photoQualityOverride,
+            preserveHDR: preserveHDR
         )
     }
 
@@ -158,7 +161,7 @@ struct CompressionSetupView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     summaryHeader
                     presetCards
                     if livePhotoCount > 0 {
@@ -185,26 +188,26 @@ struct CompressionSetupView: View {
     }
 
     private var summaryHeader: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Duck.duckYellow)
-                .frame(width: 4)
-                .padding(.vertical, 2)
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if hasUnknownSizes {
                     Text("已选 \(items.count) 项 · 大小统计中")
                         .font(.headline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Duck.ink)
                 } else {
-                    Text("已选 \(items.count) 项 · 原始共 \(Fmt.bytes(totalInput))")
-                        .font(.headline.weight(.semibold).monospacedDigit())
+                    Text("\(Fmt.bytes(totalInput)) → 约 \(Fmt.bytes(estimate))")
+                        .font(.headline.weight(.bold).monospacedDigit())
                         .foregroundStyle(Duck.ink)
+                        .contentTransition(.numericText())
+                    Text("共 \(items.count) 项 · 预计释放 \(Fmt.bytes(max(0, totalInput - estimate)))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Duck.muted)
                 }
-                Text("预计输出约 \(Fmt.bytes(estimate))，可省 \(Fmt.percent(savingRatio))")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Duck.muted)
             }
             Spacer(minLength: 0)
+            if !hasUnknownSizes && savingRatio > 0 {
+                TagBadge("约省 \(Fmt.percent(savingRatio))", Duck.green)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -212,16 +215,17 @@ struct CompressionSetupView: View {
     }
 
     private var presetCards: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             ForEach(ScenarioPreset.allCases) { preset in
                 Button {
+                    DuckFeedback.selection()
                     withAnimation(reduceMotion ? nil : DuckMotion.snap) {
                         applyPreset(preset)
                     }
                 } label: {
                     presetCard(preset)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SquishButtonStyle())
             }
         }
     }
@@ -241,7 +245,7 @@ struct CompressionSetupView: View {
         return HStack(spacing: 12) {
             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
-                .foregroundStyle(isSelected ? Duck.primary : Duck.muted.opacity(0.6))
+                .foregroundStyle(isSelected ? Duck.primary : Duck.muted.opacity(0.55))
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(preset.title)
@@ -249,10 +253,10 @@ struct CompressionSetupView: View {
                         .foregroundStyle(Duck.ink)
                     if let badge = preset.badge {
                         Text(badge)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(Duck.duckYellow.opacity(0.32)))
+                            .background(Capsule().fill(Duck.duckYellow.opacity(0.35)))
                             .foregroundStyle(Duck.ink)
                     }
                 }
@@ -260,20 +264,20 @@ struct CompressionSetupView: View {
                     .font(.caption)
                     .foregroundStyle(Duck.muted)
             }
-            Spacer()
+            Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
                 Text("约省 \(Fmt.percent(estimateRatio(for: preset)))")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Duck.green)
                 Text("约 \(Fmt.bytes(estimateBytes(for: preset)))")
-                    .font(.caption.monospacedDigit())
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(Duck.muted)
             }
         }
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Duck.surface)
+                .fill(isSelected ? Duck.primary.opacity(0.05) : Duck.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(isSelected ? Duck.primary : Duck.hairline, lineWidth: isSelected ? 1.5 : 0.5)
@@ -316,6 +320,20 @@ struct CompressionSetupView: View {
                 audioRow
                 duckHairline()
                 fpsRow
+                if hasVideos && format == .hevc {
+                    duckHairline()
+                    Toggle(isOn: $preserveHDR) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("保留 10-bit HDR 色彩")
+                                .font(.subheadline)
+                                .foregroundStyle(Duck.ink)
+                            Text("HEVC 编码时保留 HLG / 杜比视界广色域")
+                                .font(.caption)
+                                .foregroundStyle(Duck.muted)
+                        }
+                    }
+                    .tint(Duck.primary)
+                }
                 if hasPhotos {
                     duckHairline()
                     qualitySlider
@@ -364,6 +382,7 @@ struct CompressionSetupView: View {
                     HStack(spacing: 8) {
                         ForEach(targetOptions()) { opt in
                             Button {
+                                DuckFeedback.selection()
                                 targetBytes = opt.bytes
                             } label: {
                                 Text(opt.label)
@@ -483,6 +502,7 @@ struct CompressionSetupView: View {
     private var startBar: some View {
         Button {
             guard !isStarting else { return }
+            DuckFeedback.medium()
             isStarting = true
             if saveAsDefault {
                 persistDefaults()
@@ -508,11 +528,7 @@ struct CompressionSetupView: View {
     }
 
     private func estimateBytes(for preset: ScenarioPreset) -> Int64 {
-        let opts = CompressionOptions(
-            tier: preset.tier,
-            cap: preset.cap,
-            format: preset.format
-        )
+        let opts = CompressionOptions(tier: preset.tier, cap: preset.cap, format: preset.format)
         return CompressionOptions.estimate(items: items, options: opts)
     }
 
@@ -528,5 +544,6 @@ struct CompressionSetupView: View {
         d.set(format.rawValue, forKey: SettingsKeys.defaultFormat)
         d.set(audio.rawValue, forKey: SettingsKeys.defaultAudio)
         d.set(fps.rawValue, forKey: SettingsKeys.defaultFps)
+        d.set(preserveHDR, forKey: SettingsKeys.preserveHDR)
     }
 }

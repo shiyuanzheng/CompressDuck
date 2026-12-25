@@ -25,6 +25,7 @@ final class CompressionRecord {
     var targetBytesRaw: Int64?
     var photoQualityRaw: Double?
     var qualityScore: Int?
+    var preserveHDRRaw: Bool?
 
     init(assetLocalID: String, filename: String, kind: MediaKind, inputBytes: Int64, options: CompressionOptions, sourceFilePath: String? = nil) {
         self.id = UUID()
@@ -44,6 +45,7 @@ final class CompressionRecord {
         self.fpsRaw = options.fps.rawValue
         self.targetBytesRaw = options.targetVideoBytes
         self.photoQualityRaw = options.photoQualityOverride
+        self.preserveHDRRaw = options.preserveHDR
     }
 
     var kind: MediaKind { MediaKind(rawValue: kindRaw) ?? .photo }
@@ -59,7 +61,8 @@ final class CompressionRecord {
             audio: AudioOption(rawValue: audioRaw ?? "") ?? .keep,
             fps: FpsCap(rawValue: fpsRaw ?? "") ?? .original,
             targetVideoBytes: targetBytesRaw,
-            photoQualityOverride: photoQualityRaw
+            photoQualityOverride: photoQualityRaw,
+            preserveHDR: preserveHDRRaw ?? true
         )
     }
 
@@ -73,5 +76,54 @@ final class CompressionRecord {
     var savingsPercent: Double? {
         guard status == .done, inputBytes > 0, outputBytes > 0 else { return nil }
         return Double(savedBytes) / Double(inputBytes)
+    }
+}
+
+/// 单遍扫描聚合统计：避免首页/历史页在每次 SwiftUI 重绘时反复多次遍历全部记录
+struct RecordStats {
+    let doneCount: Int
+    let totalFreed: Int64
+    let totalInput: Int64
+    let pendingRecords: [CompressionRecord]
+    let pendingDeleteRecords: [CompressionRecord]
+    let pendingDeleteBytes: Int64
+
+    var avgSaving: Double? {
+        guard totalInput > 0 else { return nil }
+        return Double(totalFreed) / Double(totalInput)
+    }
+
+    init(records: [CompressionRecord]) {
+        var doneCount = 0
+        var totalFreed: Int64 = 0
+        var totalInput: Int64 = 0
+        var pending: [CompressionRecord] = []
+        var pendingDelete: [CompressionRecord] = []
+        var pendingDeleteBytes: Int64 = 0
+
+        for r in records {
+            switch r.status {
+            case .done:
+                doneCount += 1
+                let saved = max(0, r.inputBytes - r.outputBytes)
+                totalFreed += saved
+                totalInput += r.inputBytes
+                if !r.replacedOriginal && r.outputAssetLocalID != nil && !r.assetLocalID.isEmpty {
+                    pendingDelete.append(r)
+                    pendingDeleteBytes += saved
+                }
+            case .pending:
+                pending.append(r)
+            default:
+                break
+            }
+        }
+
+        self.doneCount = doneCount
+        self.totalFreed = totalFreed
+        self.totalInput = totalInput
+        self.pendingRecords = pending
+        self.pendingDeleteRecords = pendingDelete
+        self.pendingDeleteBytes = pendingDeleteBytes
     }
 }

@@ -3,18 +3,41 @@ import Photos
 
 enum Fmt {
     static func bytes(_ n: Int64) -> String {
-        // ByteCountFormatter 对 0 输出本地化的 "zero KB"，与全 App 的 "0%" 写法不一致——
-        // 统一成 "0 KB"
         if n <= 0 { return "0 KB" }
         return ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
     }
 
+    /// 短格式大小（缩略图角标用）：KB/MB/GB 一位小数以内
+    static func bytesShort(_ n: Int64) -> String {
+        if n <= 0 { return "0 KB" }
+        if n >= 1_000_000_000 {
+            let v = Double(n) / 1_000_000_000
+            return v >= 10 ? String(format: "%.0f GB", v) : String(format: "%.1f GB", v)
+        }
+        if n >= 1_000_000 {
+            let v = Double(n) / 1_000_000
+            return v >= 10 ? String(format: "%.0f MB", v) : String(format: "%.1f MB", v)
+        }
+        if n >= 1_000 {
+            let v = Double(n) / 1_000
+            return v >= 10 ? String(format: "%.0f KB", v) : String(format: "%.1f KB", v)
+        }
+        return "\(n) B"
+    }
+
     static func duration(_ t: TimeInterval) -> String {
+        guard t.isFinite, t >= 0 else { return "0:00" }
         let s = Int(t.rounded())
         if s >= 3600 {
             return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
         }
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// 视频时长角标：0:47 / 1:02:33（负值返回空串）
+    static func durationShort(_ t: TimeInterval) -> String {
+        guard t.isFinite, t >= 0 else { return "" }
+        return duration(t)
     }
 
     static func percent(_ v: Double) -> String {
@@ -30,34 +53,11 @@ enum Fmt {
         guard let d = asset.creationDate else { return kind }
         return "\(kind) \(d.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(Locale(identifier: "zh_CN"))))"
     }
-}
 
-extension Fmt {
-    /// 短格式大小（视频角标用）：KB/MB/GB 一位小数以内
-    static func bytesShort(_ n: Int64) -> String {
-        if n <= 0 { return "0 KB" }
-        let b = n
-        if b >= 1_000_000_000 {
-            let v = Double(b) / 1_000_000_000
-            return v >= 10 ? String(format: "%.0f GB", v) : String(format: "%.1f GB", v)
-        }
-        if b >= 1_000_000 {
-            let v = Double(b) / 1_000_000
-            return v >= 10 ? String(format: "%.0f MB", v) : String(format: "%.1f MB", v)
-        }
-        if b >= 1_000 {
-            let v = Double(b) / 1_000
-            return v >= 10 ? String(format: "%.0f KB", v) : String(format: "%.1f KB", v)
-        }
-        return "\(b) B"
-    }
-}
-
-extension Fmt {
-    /// 失败原因的用户可读描述（问题14：给出具体说明与建议）
+    /// 失败原因的用户可读描述
     static func failureDetail(_ error: Error, kind: MediaKind) -> String {
         let base = error.localizedDescription
-        let ns = (error as NSError)
+        let ns = error as NSError
         switch ns.domain {
         case NSCocoaErrorDomain where ns.code == 256:
             return "读取源文件失败，文件可能已损坏，建议重新选择"
@@ -80,17 +80,5 @@ extension Fmt {
             return "当前分辨率上限不受支持，试试改用通用格式或降低分辨率"
         }
         return base
-    }
-}
-
-extension Fmt {
-    /// 视频时长角标（VideoDuck 式）：0:47 / 1:02:33
-    static func durationShort(_ t: TimeInterval) -> String {
-        let s = Int(t.rounded())
-        guard s >= 0 else { return "" }
-        if s >= 3600 {
-            return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
-        }
-        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
